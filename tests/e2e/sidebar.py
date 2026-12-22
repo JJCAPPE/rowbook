@@ -33,7 +33,7 @@ def check_desktop(browser, args, role, reduced=False):
         expected_links.update(
             {"Dashboard": "/athlete", "Log": "/athlete/log", "History": "/athlete/history", "Leaderboard": "/athlete/leaderboard"}
             if role == "ATHLETE"
-            else {name: f"{path}?teamId=preview-team" for name, path in (("Overview", "/coach"), ("Review", "/coach/review"), ("Settings", "/coach/settings"))}
+            else {name: f"{path}?teamId=preview-team" for name, path in (("Overview", "/coach"), ("Groups", "/coach/groups"), ("Review", "/coach/review"), ("Settings", "/coach/settings"))}
         )
         assert links.count() == len(expected_links)
         for name, href in expected_links.items():

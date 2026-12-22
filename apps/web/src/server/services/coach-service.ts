@@ -24,6 +24,11 @@ import {
   getEffectiveWeeklyTargetsForTeamWeek,
   type WeeklyRequirementSource,
 } from "@/server/services/weekly-target-service";
+import {
+  getGroupChallengeForCoachView,
+  getGroupChallengeForTeamWeek,
+  isWeekInAnyGroupPeriod,
+} from "@/server/services/training-groups-service";
 
 type TeamLeaderboardRow = {
   id: string;
@@ -94,15 +99,34 @@ export const getTeamOverview = async (
     : getWeekStartAt(new Date());
   const weekEndAt = getWeekEndAt(week);
 
-  const [leaderboardResult, entries, requirement, teamStats, teamTrend] =
+  const [leaderboardResult, entries, requirement, teamStats, teamTrend, actorUser] =
     await Promise.all([
       getTeamLeaderboard(team.id, week),
       listEntriesByTeamWeek(team.id, week, weekEndAt),
       getWeeklyRequirement(team.id, week, weekEndAt),
       getTeamStats(team.id, week),
       getTeamTrend(team.id, week, 6),
+      isWeekInAnyGroupPeriod(week)
+        ? prisma.user.findUnique({
+            where: { id: actorId },
+            select: { id: true, email: true, role: true },
+          })
+        : Promise.resolve(null),
     ]);
   const leaderboard = leaderboardResult as TeamLeaderboardRow[];
+
+  const groupChallenge = isWeekInAnyGroupPeriod(week)
+    ? await getGroupChallengeForTeamWeek({
+        team: { id: team.id, name: team.name },
+        weekStartAt: week,
+        actor: {
+          id: actorId,
+          email: actorUser?.email ?? null,
+          role: actorUser?.role === "ADMIN" ? "ADMIN" : "COACH",
+        },
+        includeCoachTelemetry: true,
+      })
+    : null;
 
   const summary = leaderboard.reduce(
     (acc, row) => {
@@ -135,6 +159,39 @@ export const getTeamOverview = async (
     missingMinutesCount,
     teamStats,
     teamTrend,
+    groupChallenge,
+  };
+};
+
+export const getCoachTrainingGroups = async (
+  actorId: string,
+  teamId?: string,
+  inputWeekStartAt?: Date,
+) => {
+  const team = await getAuthorizedTeam(actorId, teamId);
+  if (!team) {
+    throw new Error("Team not found or access denied.");
+  }
+
+  const actorUser = await prisma.user.findUnique({
+    where: { id: actorId },
+    select: { id: true, email: true, role: true },
+  });
+
+  const groupChallenge = await getGroupChallengeForCoachView({
+    team: { id: team.id, name: team.name },
+    weekStartAt: inputWeekStartAt,
+    actor: {
+      id: actorId,
+      email: actorUser?.email ?? null,
+      role: actorUser?.role === "ADMIN" ? "ADMIN" : "COACH",
+    },
+  });
+
+  return {
+    teamId: team.id,
+    teamName: team.name,
+    groupChallenge,
   };
 };
 

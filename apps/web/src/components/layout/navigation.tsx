@@ -14,6 +14,7 @@ export type NavItem = {
   href: string;
   label: string;
   icon: LucideIcon;
+  hideOnMobile?: boolean;
 };
 
 type NavigationProps = {
@@ -76,7 +77,9 @@ export const SidebarNav = ({ items, className }: NavigationProps) => {
         </Chip>
       </div>
       <div className="mt-8 flex flex-1 flex-col gap-2">
-        {items.map((item) => {
+        {items
+        .filter((item) => !item.hideOnMobile)
+        .map((item) => {
           const active = activeHref === item.href;
           const Icon = item.icon;
           return (
@@ -127,7 +130,9 @@ export const BottomNav = ({ items, className }: NavigationProps) => {
         paddingRight: "max(0.5rem, env(safe-area-inset-right))",
       }}
     >
-      {items.map((item) => {
+      {items
+        .filter((item) => !item.hideOnMobile)
+        .map((item) => {
         const active = activeHref === item.href;
         const Icon = item.icon;
         return (
