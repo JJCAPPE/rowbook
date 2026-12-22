@@ -7,6 +7,7 @@ import {
 import { coachProcedure, router } from "@/server/trpc";
 import {
   getAthleteDetail,
+  getCoachTrainingGroups,
   getReviewEvidence,
   getReviewQueue,
   getTeamOverview,
@@ -60,6 +61,22 @@ export const coachRouter = router({
     )
     .query(async ({ ctx, input }) =>
       getTeamOverview(ctx.session.user.id, input?.teamId, input?.weekStartAt),
+    ),
+  getTrainingGroups: coachProcedure
+    .input(
+      z
+        .object({
+          teamId: z.string().optional(),
+          weekStartAt: z.coerce.date().optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) =>
+      getCoachTrainingGroups(
+        ctx.session.user.id,
+        input?.teamId,
+        input?.weekStartAt,
+      ),
     ),
   getAthleteDetail: coachProcedure
     .input(z.object({ athleteId: z.string(), teamId: z.string().optional() }))

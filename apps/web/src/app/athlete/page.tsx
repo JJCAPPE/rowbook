@@ -30,6 +30,7 @@ import {
 } from "@/lib/format";
 import { trpc } from "@/lib/trpc";
 import { EditWorkoutModal } from "@/components/forms/edit-workout-modal";
+import { AthleteGroupSummaryCard } from "@/components/groups/athlete-group-summary-card";
 import { getWeekKey } from "@/lib/week-options";
 
 export default function AthleteDashboardPage() {
@@ -205,6 +206,13 @@ export default function AthleteDashboardPage() {
           </Button>
         }
       />
+
+      {dashboard?.groupChallengeSummary ? (
+        <AthleteGroupSummaryCard
+          summary={dashboard.groupChallengeSummary}
+          weekStartParam={weekStartParam}
+        />
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
         <Card className="flex flex-col gap-6">

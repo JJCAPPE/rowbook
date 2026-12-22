@@ -13,6 +13,11 @@ import {
   getEffectiveWeeklyTarget,
   resolveEffectiveWeeklyTarget,
 } from "@/server/services/weekly-target-service";
+import {
+  buildAthleteGroupChallengeSummary,
+  getGroupChallengeForTeamWeek,
+  isWeekInAnyGroupPeriod,
+} from "@/server/services/training-groups-service";
 
 type AthleteEntryRecord = Awaited<
   ReturnType<typeof listEntriesByAthleteWeek>
@@ -71,10 +76,37 @@ export const getAthleteDashboard = async (
     weekStartAt ?? nowInZone(),
   );
 
-  const [entries, effectiveTarget] = await Promise.all([
+  const [entries, effectiveTarget, challengeTeamAndActor] = await Promise.all([
     listEntriesByAthleteWeek(athleteId, normalizedWeekStart, weekEndAt),
     getEffectiveWeeklyTarget(teamId, athleteId, normalizedWeekStart),
+    isWeekInAnyGroupPeriod(normalizedWeekStart)
+      ? Promise.all([
+          prisma.team.findUnique({
+            where: { id: teamId },
+            select: { id: true, name: true },
+          }),
+          prisma.user.findUnique({
+            where: { id: athleteId },
+            select: { id: true, email: true },
+          }),
+        ])
+      : Promise.resolve(null),
   ]);
+
+  const groupChallenge =
+    challengeTeamAndActor && challengeTeamAndActor[0]
+      ? await getGroupChallengeForTeamWeek({
+          team: challengeTeamAndActor[0],
+          weekStartAt: normalizedWeekStart,
+          actor: {
+            id: athleteId,
+            email: challengeTeamAndActor[1]?.email ?? null,
+            role: "ATHLETE",
+          },
+          includeCoachTelemetry: false,
+        })
+      : null;
+  const groupChallengeSummary = buildAthleteGroupChallengeSummary(groupChallenge);
 
   // Entries are canonical; an aggregate can briefly lag an acknowledged save.
   const totals = computeTotals(entries);
@@ -99,6 +131,7 @@ export const getAthleteDashboard = async (
     requirementSource: effectiveTarget.source,
     requirementReason: effectiveTarget.reason,
     entries: entries.map(toPublicEntry),
+    groupChallengeSummary,
   };
 };;
 
@@ -355,11 +388,38 @@ export const getAthleteLeaderboard = async (athleteId: string, weekStartAt?: Dat
     ? getWeekRange(weekStartAt).weekStartAt 
     : getWeekRange(nowInZone()).weekStartAt;
   const weekEndAt = getWeekEndAt(week);
-  const [leaderboard, teamStats, teamTrend] = await Promise.all([
-    getTeamLeaderboard(teamId, week),
-    getTeamStats(teamId, week),
-    getTeamTrend(teamId, week, 6),
-  ]);
+  const [leaderboard, teamStats, teamTrend, challengeTeamAndActor] =
+    await Promise.all([
+      getTeamLeaderboard(teamId, week),
+      getTeamStats(teamId, week),
+      getTeamTrend(teamId, week, 6),
+      isWeekInAnyGroupPeriod(week)
+        ? Promise.all([
+            prisma.team.findUnique({
+              where: { id: teamId },
+              select: { id: true, name: true },
+            }),
+            prisma.user.findUnique({
+              where: { id: athleteId },
+              select: { id: true, email: true },
+            }),
+          ])
+        : Promise.resolve(null),
+    ]);
+
+  const groupChallenge =
+    challengeTeamAndActor && challengeTeamAndActor[0]
+      ? await getGroupChallengeForTeamWeek({
+          team: challengeTeamAndActor[0],
+          weekStartAt: week,
+          actor: {
+            id: athleteId,
+            email: challengeTeamAndActor[1]?.email ?? null,
+            role: "ATHLETE",
+          },
+          includeCoachTelemetry: false,
+        })
+      : null;
 
   return {
     teamId,
@@ -368,5 +428,6 @@ export const getAthleteLeaderboard = async (athleteId: string, weekStartAt?: Dat
     leaderboard,
     teamStats,
     teamTrend,
+    groupChallenge,
   };
 };

@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Settings, ShieldCheck, Users, UserSquare } from "lucide-react";
+import { Settings, ShieldCheck, Trophy, Users, UserSquare } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { AppShell } from "@/components/layout/app-shell";
@@ -70,6 +70,7 @@ export default function CoachLayoutClient({
   const searchWeekKey = searchParams.get("weekStartAt");
   const supportsWeekSelection =
     pathname === "/coach" ||
+    pathname === "/coach/groups" ||
     pathname === "/coach/review" ||
     pathname === "/coach/settings";
   const activeWeekKey = useMemo(() => {
@@ -288,6 +289,7 @@ export default function CoachLayoutClient({
 
   const navItems: NavItem[] = [
     { href: withCoachContext("/coach"), label: "Overview", icon: Users },
+    { href: withCoachContext("/coach/groups"), label: "Groups", icon: Trophy },
     ...(pathname.startsWith("/coach/athlete/") || athleteId
       ? [
           {
@@ -298,6 +300,7 @@ export default function CoachLayoutClient({
             ),
             label: "Athlete",
             icon: UserSquare,
+            hideOnMobile: !pathname.startsWith("/coach/athlete/"),
           },
         ]
       : []),
