@@ -1,55 +1,38 @@
 "use client";
 
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ChevronDown, ChevronUp, Crown, Shield, Users } from "lucide-react";
+import { ChevronDown, ChevronUp, Crown } from "lucide-react";
 
 import { ActivityIcon } from "@/components/ui/activity-icon";
-import { FilterChip } from "@/components/ui/filter-chip";
 import { WeeklyStatusBadge } from "@/components/ui/weekly-status-badge";
 import { formatDistance, formatMinutes } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { GroupAccentKey } from "@/server/config/training-group-periods";
 import type {
   GroupChallengeData,
   GroupChallengeStanding,
 } from "@/server/services/training-groups-service";
-import { GroupRaceTrack, type GroupSortMetric } from "./group-race-track";
+import {
+  CrewRaceLane,
+  LANE_COLORS,
+  type GroupSortMetric,
+} from "./group-race-track";
 import { WinterChallengeBanner } from "./winter-challenge-banner";
 import styles from "./winter-challenge.module.css";
 
 const MOTION_STORAGE_KEY = "rowbook:festive-motion-paused";
 
-const GROUP_PROGRESS_COLORS: Record<GroupAccentKey, string> = {
-  crimson: "#b82e3d",
-  pine: "#176048",
-  frost: "#1d5b86",
-  gold: "#9c6d14",
-  cedar: "#6a427a",
+const RANK_BADGE_STYLES: Record<number, string> = {
+  1: "bg-amber-400 text-amber-950 ring-1 ring-amber-600/30",
+  2: "bg-sky-200 text-sky-950 ring-1 ring-sky-600/25",
+  3: "bg-orange-200 text-orange-950 ring-1 ring-orange-600/25",
 };
-
-const PODIUM_STYLES = [
-  {
-    rankLabel: "1st Place",
-    border: "border-amber-500/50 bg-amber-50/70",
-    stamp: "bg-amber-400 text-amber-950",
-  },
-  {
-    rankLabel: "2nd Place",
-    border: "border-sky-500/40 bg-sky-50/60",
-    stamp: "bg-sky-200 text-sky-950",
-  },
-  {
-    rankLabel: "3rd Place",
-    border: "border-orange-500/40 bg-orange-50/60",
-    stamp: "bg-orange-200 text-orange-950",
-  },
-];
 
 type GroupLeaderboardSectionProps = {
   challenge: GroupChallengeData;
   mode: "athlete" | "coach";
   teamId?: string;
+  initialScope?: "cumulative" | "weekly";
   onSelectWeekStart?: (weekStartIso: string) => void;
 };
 
@@ -57,9 +40,13 @@ export function GroupLeaderboardSection({
   challenge,
   mode,
   teamId,
+  initialScope = "cumulative",
   onSelectWeekStart,
 }: GroupLeaderboardSectionProps) {
-  const [scope, setScope] = useState<"cumulative" | "weekly">("cumulative");
+  const [scope, setScope] = useState<"cumulative" | "weekly">(initialScope);
+  const [pendingWeekNumber, setPendingWeekNumber] = useState<number | null>(
+    null,
+  );
   const [metric, setMetric] = useState<GroupSortMetric>("hours");
   const [coachFilter, setCoachFilter] = useState<string>("all");
   const [needsAttentionOnly, setNeedsAttentionOnly] = useState(false);
@@ -82,6 +69,10 @@ export function GroupLeaderboardSection({
     }
     return initial;
   });
+
+  useEffect(() => {
+    setPendingWeekNumber(null);
+  }, [challenge.selectedWeekNumber]);
 
   useEffect(() => {
     if (challenge.viewerGroupId) {
@@ -115,15 +106,48 @@ export function GroupLeaderboardSection({
     [challenge.groups],
   );
 
-  const sortedGroups = useMemo(() => {
-    const compareValue = (group: GroupChallengeStanding) => {
-      const stats = group[scope];
-      if (metric === "distance") return stats.totalDistance;
-      if (metric === "average") return stats.avgMinutesPerMember;
-      return stats.totalMinutes;
-    };
+  const attentionCount = useMemo(
+    () =>
+      challenge.groups.filter(
+        (g) =>
+          (g.weekly.pendingProofCount ?? 0) > 0 ||
+          (g.weekly.missingMinutesCount ?? 0) > 0,
+      ).length,
+    [challenge.groups],
+  );
 
-    let filtered = [...challenge.groups];
+  const getCompareValue = (
+    group: GroupChallengeStanding,
+    activeScope: "cumulative" | "weekly",
+    activeMetric: GroupSortMetric,
+  ) => {
+    const stats = group[activeScope];
+    if (activeMetric === "distance") return stats.totalDistance;
+    if (activeMetric === "average") return stats.avgMinutesPerMember;
+    return stats.totalMinutes;
+  };
+
+  const allSortedForRace = useMemo(() => {
+    return [...challenge.groups].sort(
+      (left, right) =>
+        getCompareValue(right, scope, metric) -
+          getCompareValue(left, scope, metric) ||
+        right[scope].totalMinutes - left[scope].totalMinutes ||
+        right[scope].totalDistance - left[scope].totalDistance ||
+        left.name.localeCompare(right.name),
+    );
+  }, [challenge.groups, metric, scope]);
+
+  const trueRankByGroupId = useMemo(() => {
+    const map = new Map<string, number>();
+    allSortedForRace.forEach((group, idx) => {
+      map.set(group.id, idx + 1);
+    });
+    return map;
+  }, [allSortedForRace]);
+
+  const sortedGroups = useMemo(() => {
+    let filtered = [...allSortedForRace];
     if (mode === "coach") {
       if (coachFilter === "mine" && challenge.viewerCoachGroupIds.length > 0) {
         filtered = filtered.filter((g) =>
@@ -141,47 +165,48 @@ export function GroupLeaderboardSection({
         );
       }
     }
-
-    return filtered.sort(
-      (left, right) =>
-        compareValue(right) - compareValue(left) ||
-        right[scope].totalMinutes - left[scope].totalMinutes ||
-        right[scope].totalDistance - left[scope].totalDistance ||
-        left.name.localeCompare(right.name),
-    );
+    return filtered;
   }, [
-    challenge.groups,
+    allSortedForRace,
     challenge.viewerCoachGroupIds,
     coachFilter,
-    metric,
     mode,
     needsAttentionOnly,
-    scope,
   ]);
 
-  const allSortedForRace = useMemo(() => {
-    const compareValue = (group: GroupChallengeStanding) => {
-      const stats = group[scope];
-      if (metric === "distance") return stats.totalDistance;
-      if (metric === "average") return stats.avgMinutesPerMember;
-      return stats.totalMinutes;
-    };
+  const leaderValue = Math.max(
+    1,
+    ...allSortedForRace.map((g) => getCompareValue(g, scope, metric)),
+  );
+  const leadGroup = allSortedForRace[0] ?? null;
+  const displayedWeekNumber = pendingWeekNumber ?? challenge.selectedWeekNumber;
 
-    return [...challenge.groups].sort(
-      (left, right) =>
-        compareValue(right) - compareValue(left) ||
-        right[scope].totalMinutes - left[scope].totalMinutes ||
-        right[scope].totalDistance - left[scope].totalDistance ||
-        left.name.localeCompare(right.name),
-    );
-  }, [challenge.groups, metric, scope]);
+  const formatPrimaryMetric = (group: GroupChallengeStanding) => {
+    const data = group[scope];
+    if (metric === "distance") return formatDistance(data.totalDistance);
+    if (metric === "average") {
+      return `${formatMinutes(data.avgMinutesPerMember)}/rower`;
+    }
+    return formatMinutes(data.totalMinutes);
+  };
+
+  const formatGapToLead = (group: GroupChallengeStanding, trueRank: number) => {
+    if (trueRank === 1 || !leadGroup) return "Lead boat";
+    const leadVal = getCompareValue(leadGroup, scope, metric);
+    const groupVal = getCompareValue(group, scope, metric);
+    const diff = Math.max(0, leadVal - groupVal);
+    if (diff === 0) return "Tied for 1st";
+    if (metric === "distance") return `${formatDistance(diff)} back`;
+    return `${formatMinutes(diff)} back`;
+  };
 
   const handleScopeChange = (nextScope: "cumulative" | "weekly") => {
+    if (nextScope === "cumulative") {
+      setPendingWeekNumber(null);
+    }
     setScope(nextScope);
     const scopeLabel =
-      nextScope === "cumulative"
-        ? "Full period"
-        : `Week ${challenge.selectedWeekNumber}`;
+      nextScope === "cumulative" ? "Full break" : `Week ${displayedWeekNumber}`;
     setStatusMessage(
       `Showing ${scopeLabel} standings ranked by ${metric}, ${sortedGroups.length} groups`,
     );
@@ -197,9 +222,7 @@ export function GroupLeaderboardSection({
           : "average per rower";
     setStatusMessage(
       `Ranked by ${metricLabel}, ${
-        scope === "cumulative"
-          ? "Full period"
-          : `Week ${challenge.selectedWeekNumber}`
+        scope === "cumulative" ? "Full break" : `Week ${displayedWeekNumber}`
       }, ${sortedGroups.length} groups`,
     );
   };
@@ -229,13 +252,14 @@ export function GroupLeaderboardSection({
   };
 
   const selectedWeekInfo =
-    challenge.weeks.find((w) => w.weekNumber === challenge.selectedWeekNumber) ??
+    challenge.weeks.find((w) => w.weekNumber === displayedWeekNumber) ??
     challenge.weeks[0];
 
-  const topThree = allSortedForRace.slice(0, 3);
+  const canSwitchAllWeeksInline =
+    Boolean(onSelectWeekStart) && challenge.weeks.length > 1;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
       <p role="status" className="sr-only">
         {statusMessage}
       </p>
@@ -248,8 +272,8 @@ export function GroupLeaderboardSection({
         mode={mode}
       />
 
-      <div className="flex min-w-0 flex-col gap-4 rounded-2xl border border-divider/50 bg-content1 p-4 shadow-sm sm:p-5">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+      <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-divider/50 bg-content1 px-3 py-2 shadow-sm sm:px-3.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div
             role="tablist"
             aria-label="Challenge time scope"
@@ -262,226 +286,204 @@ export function GroupLeaderboardSection({
               className={styles.tabButton}
               onClick={() => handleScopeChange("cumulative")}
             >
-              Full period ({challenge.startDateEt.slice(5)} to{" "}
-              {challenge.endDateEt.slice(5)})
+              Full break
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === "weekly"}
-              className={styles.tabButton}
-              onClick={() => handleScopeChange("weekly")}
-            >
-              {selectedWeekInfo ? selectedWeekInfo.label : "Selected week"}
-            </button>
+            {canSwitchAllWeeksInline ? (
+              challenge.weeks.map((week) => {
+                const iso = new Date(week.weekStartAt).toISOString();
+                const isSelected =
+                  scope === "weekly" && week.weekNumber === displayedWeekNumber;
+                const dateSuffix = week.label.includes("·")
+                  ? week.label.split("·")[1]?.trim()
+                  : null;
+                return (
+                  <button
+                    key={week.weekNumber}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-label={week.label}
+                    className={styles.tabButton}
+                    onClick={() => {
+                      setPendingWeekNumber(week.weekNumber);
+                      setScope("weekly");
+                      onSelectWeekStart?.(iso);
+                      setStatusMessage(`Switched to ${week.label}`);
+                    }}
+                  >
+                    <span>Wk {week.weekNumber}</span>
+                    {dateSuffix ? (
+                      <span className="hidden text-xs font-normal text-default-500 md:inline">
+                        · {dateSuffix}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })
+            ) : (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === "weekly"}
+                className={styles.tabButton}
+                onClick={() => handleScopeChange("weekly")}
+              >
+                {selectedWeekInfo ? selectedWeekInfo.label : "Selected week"}
+              </button>
+            )}
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Rank training groups by metric"
-            className={styles.tablist}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={metric === "hours"}
-              className={styles.tabButton}
-              onClick={() => handleMetricChange("hours")}
+          <div className="flex min-w-0 w-full flex-wrap items-center justify-between gap-1.5 sm:w-auto sm:justify-end sm:gap-2">
+            <div
+              role="tablist"
+              aria-label="Rank training groups by metric"
+              className={styles.tablist}
             >
-              Hours
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={metric === "distance"}
-              className={styles.tabButton}
-              onClick={() => handleMetricChange("distance")}
-            >
-              Distance
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={metric === "average"}
-              className={styles.tabButton}
-              onClick={() => handleMetricChange("average")}
-            >
-              Avg / rower
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={metric === "hours"}
+                className={styles.tabButton}
+                onClick={() => handleMetricChange("hours")}
+              >
+                Hours
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={metric === "distance"}
+                className={styles.tabButton}
+                onClick={() => handleMetricChange("distance")}
+              >
+                Distance
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-label="Avg / rower"
+                aria-selected={metric === "average"}
+                className={styles.tabButton}
+                onClick={() => handleMetricChange("average")}
+              >
+                <span>Avg</span>
+                <span className="hidden sm:inline">/ rower</span>
+              </button>
+            </div>
+
+            {sortedGroups.length > 0 ? (
+              <button
+                type="button"
+                aria-label={allExpanded ? "Collapse all" : "Expand all"}
+                onClick={toggleExpandAll}
+                className="touch-target inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border border-divider/60 bg-content2/50 px-2.5 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-content2"
+              >
+                {allExpanded ? "Collapse all" : "Expand all"}
+              </button>
+            ) : null}
           </div>
         </div>
 
-        {onSelectWeekStart && challenge.weeks.length > 1 ? (
-          <div className="flex flex-wrap items-center gap-2 border-t border-divider/40 pt-3">
-            <span className="text-xs font-semibold uppercase tracking-[0.14em] text-default-500">
-              Challenge weeks:
-            </span>
-            {challenge.weeks.map((week) => {
-              const iso = new Date(week.weekStartAt).toISOString();
-              const isSelected = week.weekNumber === challenge.selectedWeekNumber;
-              return (
-                <FilterChip
-                  key={week.weekNumber}
-                  isActive={isSelected && scope === "weekly"}
-                  onClick={() => {
-                    onSelectWeekStart(iso);
-                    setScope("weekly");
-                    setStatusMessage(`Switched to ${week.label}`);
-                  }}
-                >
-                  {week.label}
-                </FilterChip>
-              );
-            })}
-          </div>
-        ) : null}
-
         {mode === "coach" ? (
-          <div className="flex flex-wrap items-center gap-2 border-t border-divider/40 pt-3">
-            <span className="text-xs font-semibold uppercase tracking-[0.14em] text-default-500">
-              Coach filter:
-            </span>
-            <FilterChip
-              isActive={coachFilter === "all"}
+          <div
+            role="group"
+            aria-label="Filter training groups"
+            className="flex flex-wrap items-center gap-1.5 border-t border-divider/40 pt-2"
+          >
+            <button
+              type="button"
+              aria-pressed={coachFilter === "all"}
               onClick={() => setCoachFilter("all")}
+              className={cn(
+                "touch-target inline-flex min-h-7 items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors",
+                coachFilter === "all"
+                  ? "border-emerald-900 bg-emerald-950 text-[#fcf8f0]"
+                  : "border-divider/60 bg-content2/45 text-default-700 hover:bg-content2",
+              )}
             >
               All groups ({challenge.groups.length})
-            </FilterChip>
+            </button>
             {challenge.viewerCoachGroupIds.length > 0 ? (
-              <FilterChip
-                isActive={coachFilter === "mine"}
+              <button
+                type="button"
+                aria-pressed={coachFilter === "mine"}
                 onClick={() => setCoachFilter("mine")}
+                className={cn(
+                  "touch-target inline-flex min-h-7 items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors",
+                  coachFilter === "mine"
+                    ? "border-emerald-900 bg-emerald-950 text-[#fcf8f0]"
+                    : "border-divider/60 bg-content2/45 text-default-700 hover:bg-content2",
+                )}
               >
                 My group
-              </FilterChip>
+              </button>
             ) : null}
+            <button
+              type="button"
+              aria-pressed={needsAttentionOnly}
+              onClick={() => setNeedsAttentionOnly((prev) => !prev)}
+              className={cn(
+                "touch-target inline-flex min-h-7 items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors",
+                needsAttentionOnly
+                  ? "border-amber-800 bg-amber-900 text-[#fcf8f0]"
+                  : "border-divider/60 bg-content2/45 text-default-700 hover:bg-content2",
+              )}
+            >
+              Needs attention{attentionCount > 0 ? ` (${attentionCount})` : ""}
+            </button>
+
+            <span
+              aria-hidden="true"
+              className="mx-0.5 hidden h-4 w-px bg-divider/70 sm:inline-block"
+            />
+
             {coachFilterOptions.map((option) => (
-              <FilterChip
+              <button
                 key={option.id}
-                isActive={coachFilter === option.id}
+                type="button"
+                aria-pressed={coachFilter === option.id}
                 onClick={() => setCoachFilter(option.id)}
+                className={cn(
+                  "touch-target inline-flex min-h-7 items-center rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+                  coachFilter === option.id
+                    ? "border-emerald-900 bg-emerald-950 font-semibold text-[#fcf8f0]"
+                    : "border-divider/50 bg-transparent text-default-600 hover:bg-content2/70 hover:text-foreground",
+                )}
               >
                 {option.label}
-              </FilterChip>
+              </button>
             ))}
-            <FilterChip
-              isActive={needsAttentionOnly}
-              onClick={() => setNeedsAttentionOnly((prev) => !prev)}
-            >
-              Needs attention
-            </FilterChip>
           </div>
         ) : null}
       </div>
 
-      <GroupRaceTrack
-        groups={allSortedForRace}
-        scope={scope}
-        metric={metric}
-        viewerGroupId={challenge.viewerGroupId}
-        viewerCoachGroupIds={challenge.viewerCoachGroupIds}
-        animationsPaused={animationsPaused}
-      />
-
-      {topThree.length > 0 ? (
-        <section aria-label="Top three training groups" className="grid gap-3 lg:grid-cols-3">
-          {topThree.map((group, index) => {
-            const stats = group[scope];
-            const style = PODIUM_STYLES[index] ?? PODIUM_STYLES[2]!;
-            return (
-              <article
-                key={group.id}
-                className={cn(
-                  "min-w-0 rounded-2xl border p-4 shadow-sm [overflow-wrap:anywhere]",
-                  style.border,
-                )}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className={cn(
-                      "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold",
-                      style.stamp,
-                    )}
-                  >
-                    {style.rankLabel}
-                  </span>
-                  <span className="text-xs font-semibold text-default-600">
-                    Coach: {group.coachDisplayLabel}
-                  </span>
-                </div>
-                <h3 className="mt-2.5 break-words font-display text-lg font-bold text-foreground">
-                  {group.name}
-                </h3>
-                <p className="mt-0.5 break-words text-xs text-default-600">
-                  Leader: <strong className="font-bold text-foreground">{group.leaderName}</strong>
-                </p>
-                <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,6.5rem),1fr))] gap-2 border-t border-divider/40 pt-3">
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-default-500">
-                      Time
-                    </p>
-                    <p className="font-display text-xl font-bold tabular-nums text-foreground">
-                      {formatMinutes(stats.totalMinutes)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-default-500">
-                      Distance
-                    </p>
-                    <p className="font-display text-xl font-bold tabular-nums text-foreground">
-                      {formatDistance(stats.totalDistance)}
-                    </p>
-                  </div>
-                </div>
-                <p className="mt-2 text-xs text-default-600">
-                  {stats.activeMemberCount} of {stats.memberCount} rowers active ·{" "}
-                  {formatMinutes(stats.avgMinutesPerMember)} avg
-                </p>
-              </article>
-            );
-          })}
-        </section>
-      ) : null}
-
-      <section aria-label="Detailed training group standings" className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-display text-lg font-semibold text-foreground">
-              Crew Breakdown
-            </h3>
-            <p className="text-xs text-default-500">
-              {sortedGroups.length} of {challenge.groups.length} groups shown · Bold name marks each group leader.
-            </p>
-          </div>
-          {sortedGroups.length > 0 ? (
-            <button
-              type="button"
-              onClick={toggleExpandAll}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-divider/60 bg-content1 px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-content2"
-            >
-              {allExpanded ? "Collapse all rosters" : "Expand all rosters"}
-            </button>
-          ) : null}
-        </div>
-
+      <section aria-label="Holiday regatta standings">
         {sortedGroups.length === 0 ? (
-          <div className="rounded-2xl border border-divider/50 bg-content1 p-6 text-center">
+          <div className="rounded-xl border border-divider/50 bg-content1 p-5 text-center">
             <p className="text-sm font-semibold text-foreground">
               No training groups match this filter.
             </p>
             <p className="mt-1 text-xs text-default-500">
-              Reset the coach filter or turn off &ldquo;Needs attention&rdquo; to view all five crews.
+              Reset the coach filter or turn off &ldquo;Needs attention&rdquo; to view all crews.
             </p>
           </div>
         ) : (
-          <ol aria-label="Training group rankings" className="space-y-4">
-            {sortedGroups.map((group, index) => {
+          <ol aria-label="Training group rankings" className="space-y-2">
+            {sortedGroups.map((group) => {
               const stats = group[scope];
+              const trueRank = trueRankByGroupId.get(group.id) ?? stats.rank;
               const isExpanded = expandedGroupIds.has(group.id);
               const isViewerGroup =
                 group.id === challenge.viewerGroupId ||
                 challenge.viewerCoachGroupIds.includes(group.id);
-              const progressColor = GROUP_PROGRESS_COLORS[group.accentKey];
+              const colors = LANE_COLORS[group.accentKey];
+              const metricVal = getCompareValue(group, scope, metric);
+              const laneRatio =
+                metricVal > 0
+                  ? Math.max(0.08, Math.min(1, metricVal / leaderValue))
+                  : 0.04;
+              const podiumBadgeClass = RANK_BADGE_STYLES[trueRank];
+              const rosterId = `crew-roster-${group.id}`;
+
               const sortedMembers = [...group.members].sort((a, b) => {
                 const aVal =
                   metric === "distance"
@@ -501,182 +503,203 @@ export function GroupLeaderboardSection({
                 <li
                   key={group.id}
                   className={cn(
-                    "overflow-hidden rounded-2xl border bg-content1 shadow-sm",
+                    "overflow-hidden rounded-xl border bg-content1 shadow-sm transition-colors",
                     isViewerGroup
                       ? "border-emerald-700/45 ring-1 ring-emerald-700/20"
-                      : "border-divider/50",
+                      : "border-divider/55",
                   )}
                 >
-                  <div className="space-y-4 p-4 sm:p-5">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-full bg-content2 px-2 text-xs font-bold tabular-nums text-foreground">
-                            #{index + 1}
+                  <div
+                    onClick={(event) => {
+                      const target = event.target as HTMLElement;
+                      if (target.closest("a, button")) return;
+                      toggleGroupExpanded(group.id);
+                    }}
+                    className="cursor-pointer px-3 py-2.5 transition-colors hover:bg-content2/30 sm:px-4 sm:py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={cn(
+                              "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold tabular-nums",
+                              podiumBadgeClass,
+                            )}
+                            style={
+                              podiumBadgeClass
+                                ? undefined
+                                : {
+                                    backgroundColor: colors.badgeBg,
+                                    color: colors.badgeText,
+                                  }
+                            }
+                          >
+                            #{trueRank}
                           </span>
-                          <h4 className="font-display text-lg font-bold text-foreground">
+
+                          <h3 className="min-w-0 break-words font-display text-sm font-bold text-foreground sm:text-base">
                             {group.name}
-                          </h4>
-                          {isViewerGroup ? (
-                            <span className="rounded-full border border-emerald-700/30 bg-emerald-700/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                              {mode === "coach" ? "Your assigned group" : "Your group"}
-                            </span>
-                          ) : null}
-                          {stats.isFullBoatActive ? (
-                            <span className="rounded-full border border-amber-600/30 bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
-                              Full boat active
-                            </span>
-                          ) : null}
+                          </h3>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-default-600 [overflow-wrap:anywhere]">
-                          <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
-                            <Crown className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
-                            <span>Leader:</span>{" "}
-                            <strong className="break-words font-bold text-foreground">
-                              {group.leaderName}
-                            </strong>
+                        {isViewerGroup ? (
+                          <span className="rounded-full border border-emerald-700/30 bg-emerald-700/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            {mode === "coach" ? "Your assigned group" : "Your group"}
                           </span>
-                          <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
-                            <Shield className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
-                            <span>Coach:</span>{" "}
-                            <strong className="break-words font-semibold text-foreground">
-                              {group.coachDisplayLabel}
-                            </strong>
+                        ) : null}
+
+                        {stats.isFullBoatActive ? (
+                          <span className="rounded-full border border-amber-600/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                            Full boat
                           </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Users className="h-3.5 w-3.5 text-default-500" aria-hidden="true" />
-                            {group.memberCount} rowers
+                        ) : null}
+
+                        <span className="hidden items-center gap-1.5 text-xs text-default-500 md:inline-flex">
+                          <span>Coach {group.coachDisplayLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {stats.activeMemberCount}/{stats.memberCount} active
                           </span>
-                        </div>
+                        </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {group.weekly.activityTypes.length > 0 ? (
-                          <div className="flex items-center gap-1 rounded-full border border-divider/40 bg-content2/70 px-2.5 py-1">
-                            {stats.activityTypes.map((type) => (
-                              <ActivityIcon key={`${group.id}-${type}`} type={type} />
-                            ))}
-                          </div>
-                        ) : null}
+                      <div className="flex shrink-0 items-center gap-2">
+                        <div className="flex items-baseline gap-1.5 text-right">
+                          <span className="font-display text-sm font-bold tabular-nums text-foreground sm:text-base">
+                            {formatPrimaryMetric(group)}
+                          </span>
+                          <span className="text-[11px] font-medium tabular-nums text-default-500">
+                            {formatGapToLead(group, trueRank)}
+                          </span>
+                        </div>
+
                         <button
                           type="button"
                           aria-expanded={isExpanded}
+                          aria-controls={rosterId}
+                          aria-label={`${isExpanded ? "Hide" : "View"} ${group.name} roster`}
                           onClick={() => toggleGroupExpanded(group.id)}
-                          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-divider/60 bg-content2/70 px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-content2"
+                          className="touch-target inline-flex min-h-7 items-center gap-1 rounded-lg border border-divider/60 bg-content2/60 px-2 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-content2"
                         >
-                          <span>{isExpanded ? "Hide roster" : "View roster"}</span>
+                          <span className="hidden sm:inline">
+                            {isExpanded ? "Hide" : "Roster"}
+                          </span>
                           {isExpanded ? (
-                            <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                           ) : (
-                            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
                         </button>
                       </div>
                     </div>
 
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                      <div className="rounded-xl bg-content2/55 px-3.5 py-2.5">
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-default-500">
-                          Total time
-                        </p>
-                        <p className="mt-0.5 font-display text-lg font-bold tabular-nums text-foreground">
-                          {formatMinutes(stats.totalMinutes)}
-                        </p>
-                        <p className="text-[11px] tabular-nums text-default-500">
-                          {stats.totalMinutes.toLocaleString("en-US")} min · {stats.sessions} sessions
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl bg-content2/55 px-3.5 py-2.5">
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-default-500">
-                          Total distance
-                        </p>
-                        <p className="mt-0.5 font-display text-lg font-bold tabular-nums text-foreground">
-                          {formatDistance(stats.totalDistance)}
-                        </p>
-                        <p className="text-[11px] tabular-nums text-default-500">
-                          {stats.avgHr ? `Avg ${Math.round(stats.avgHr)} bpm` : "No HR logged"}
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl bg-content2/55 px-3.5 py-2.5">
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-default-500">
-                          Average / rower
-                        </p>
-                        <p className="mt-0.5 font-display text-lg font-bold tabular-nums text-foreground">
-                          {formatMinutes(stats.avgMinutesPerMember)}
-                        </p>
-                        <p className="text-[11px] tabular-nums text-default-500">
-                          {formatDistance(stats.avgDistancePerMember)} / rower
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl bg-content2/55 px-3.5 py-2.5">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-default-500">
-                            Participation
-                          </p>
-                          <span className="text-xs font-bold tabular-nums text-foreground">
-                            {stats.activeMemberCount}/{stats.memberCount}
-                          </span>
-                        </div>
-                        <div className="mt-2">
-                          <progress
-                            className={styles.participationProgress}
-                            style={
-                              {
-                                "--group-progress-fill": progressColor,
-                              } as CSSProperties
-                            }
-                            value={stats.activeMemberCount}
-                            max={Math.max(1, stats.memberCount)}
-                            aria-label={`${group.name} participation`}
-                          />
-                        </div>
-                        <p className="mt-1 text-[11px] tabular-nums text-default-500">
-                          {stats.participationRate}% logged
-                        </p>
-                      </div>
+                    <div className="mt-1.5">
+                      <CrewRaceLane
+                        accentKey={group.accentKey}
+                        ratio={laneRatio}
+                        isLeadBoat={trueRank === 1 && metricVal > 0}
+                        animationsPaused={animationsPaused}
+                      />
                     </div>
 
-                    {scope === "cumulative" && group.weekBreakdown.length > 0 ? (
-                      <div className="grid gap-2 border-t border-divider/40 pt-3 sm:grid-cols-3">
-                        {group.weekBreakdown.map((week) => (
-                          <div
-                            key={`${group.id}-wk-${week.weekNumber}`}
-                            className="flex items-center justify-between rounded-lg bg-content2/40 px-3 py-2 text-xs"
-                          >
-                            <span className="font-medium text-default-600">
-                              {week.label}
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-default-600">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                        <span className="md:hidden">
+                          Coach{" "}
+                          <strong className="font-semibold text-foreground">
+                            {group.coachDisplayLabel}
+                          </strong>
+                        </span>
+
+                        {metric !== "hours" ? (
+                          <span className="tabular-nums">
+                            <strong className="font-semibold text-foreground">
+                              {formatMinutes(stats.totalMinutes)}
+                            </strong>{" "}
+                            <span className="text-default-500">
+                              ({stats.sessions}s)
                             </span>
-                            <span className="font-semibold tabular-nums text-foreground">
-                              {formatMinutes(week.totalMinutes)} ·{" "}
-                              {formatDistance(week.totalDistance)}
-                            </span>
-                          </div>
-                        ))}
+                          </span>
+                        ) : (
+                          <span className="tabular-nums text-default-500">
+                            {stats.sessions}{" "}
+                            {stats.sessions === 1 ? "session" : "sessions"}
+                          </span>
+                        )}
+
+                        {metric !== "distance" ? (
+                          <span className="tabular-nums font-semibold text-foreground">
+                            {formatDistance(stats.totalDistance)}
+                          </span>
+                        ) : null}
+
+                        {metric !== "average" ? (
+                          <span className="tabular-nums">
+                            <strong className="font-semibold text-foreground">
+                              {formatMinutes(stats.avgMinutesPerMember)}
+                            </strong>
+                            /rower
+                          </span>
+                        ) : null}
+
+                        <span className="tabular-nums md:hidden">
+                          <strong className="font-semibold text-foreground">
+                            {stats.activeMemberCount}/{stats.memberCount}
+                          </strong>{" "}
+                          active
+                        </span>
+
+                        {stats.activityTypes.length > 0 ? (
+                          <span className="inline-flex items-center gap-1 text-default-500">
+                            {stats.activityTypes.map((type) => (
+                              <ActivityIcon
+                                key={`${group.id}-${type}`}
+                                type={type}
+                                className="h-3.5 w-3.5"
+                              />
+                            ))}
+                          </span>
+                        ) : null}
                       </div>
-                    ) : null}
+
+                      {scope === "cumulative" && group.weekBreakdown.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1 text-[11px] tabular-nums text-default-600">
+                          {group.weekBreakdown.map((week) => (
+                            <span
+                              key={`${group.id}-wk-${week.weekNumber}`}
+                              className="rounded bg-content2/75 px-1.5 py-0.5"
+                            >
+                              W{week.weekNumber}{" "}
+                              <strong className="font-semibold text-foreground">
+                                {formatMinutes(week.totalMinutes)}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
 
                     {mode === "coach" ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-divider/40 pt-3 text-xs">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 font-semibold text-emerald-800">
-                            Met weekly target: {group.weekly.metCount ?? 0}
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-divider/40 pt-1.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-md bg-emerald-500/12 px-2 py-0.5 font-semibold text-emerald-800">
+                            {group.weekly.metCount ?? 0} met
                           </span>
-                          <span className="rounded-full bg-rose-500/15 px-2.5 py-1 font-semibold text-rose-800">
-                            Missing minutes: {group.weekly.missingMinutesCount ?? 0}
+                          <span className="rounded-md bg-rose-500/12 px-2 py-0.5 font-semibold text-rose-800">
+                            {group.weekly.missingMinutesCount ?? 0} missing
                           </span>
                           {(group.weekly.exemptCount ?? 0) > 0 ? (
-                            <span className="rounded-full bg-content2 px-2.5 py-1 font-semibold text-default-600">
-                              Exempt: {group.weekly.exemptCount}
+                            <span className="rounded-md bg-content2 px-2 py-0.5 font-semibold text-default-600">
+                              {group.weekly.exemptCount} exempt
                             </span>
                           ) : null}
-                          <span className="rounded-full bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-900">
-                            Pending proofs: {group.weekly.pendingProofCount ?? 0}
-                          </span>
+                          {(group.weekly.pendingProofCount ?? 0) > 0 ? (
+                            <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-900">
+                              {group.weekly.pendingProofCount} pending
+                            </span>
+                          ) : null}
                         </div>
+
                         {(group.weekly.pendingProofCount ?? 0) > 0 ? (
                           <Link
                             href={`/coach/review?${new URLSearchParams({
@@ -685,9 +708,9 @@ export function GroupLeaderboardSection({
                                 challenge.selectedWeekStartAt,
                               ).toISOString(),
                             }).toString()}`}
-                            className="inline-flex min-h-11 items-center font-semibold text-emerald-800 underline underline-offset-4 hover:text-emerald-950"
+                            className="touch-target inline-flex items-center font-semibold text-emerald-800 underline underline-offset-4 hover:text-emerald-950"
                           >
-                            Review pending proofs
+                            Review proofs
                           </Link>
                         ) : null}
                       </div>
@@ -695,12 +718,40 @@ export function GroupLeaderboardSection({
                   </div>
 
                   {isExpanded ? (
-                    <div className="border-t border-divider/50 bg-content2/30 p-4 sm:px-5">
-                      <ul
+                    <div
+                      id={rosterId}
+                      className="border-t border-divider/50 bg-content2/25 px-3 py-2 sm:px-4 sm:py-2.5"
+                    >
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-default-600">
+                        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <Crown
+                              className="h-3 w-3 shrink-0 text-amber-600"
+                              aria-hidden="true"
+                            />
+                            Leader:{" "}
+                            <strong className="font-bold text-foreground">
+                              {group.leaderName}
+                            </strong>
+                          </span>
+                          <span>
+                            · Responsible{" "}
+                            {group.coaches.length > 1 ? "coaches" : "coach"}:{" "}
+                            <strong className="font-semibold text-foreground">
+                              {group.coaches.map((c) => c.name).join(" & ")}
+                            </strong>
+                          </span>
+                        </span>
+                        <span className="hidden text-default-500 sm:inline">
+                          Time · Distance · Share
+                        </span>
+                      </div>
+
+                      <ol
                         aria-label={`${group.name} roster`}
-                        className="divide-y divide-divider/40"
+                        className="grid gap-x-6 divide-y divide-divider/35 lg:grid-cols-2 lg:divide-y-0"
                       >
-                        {sortedMembers.map((member) => {
+                        {sortedMembers.map((member, memberIdx) => {
                           const memberStats = member[scope];
                           const coachAthleteHref =
                             mode === "coach" && member.athleteId
@@ -714,15 +765,18 @@ export function GroupLeaderboardSection({
                           return (
                             <li
                               key={member.slotId}
-                              className="flex flex-wrap items-center justify-between gap-3 py-2.5"
+                              className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 py-1.5 lg:border-b lg:border-divider/35"
                             >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex min-w-[8rem] flex-1 items-center gap-1.5">
+                                <span className="w-4 shrink-0 text-[11px] font-semibold tabular-nums text-default-400">
+                                  {memberIdx + 1}
+                                </span>
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                   {coachAthleteHref ? (
                                     <Link
                                       href={coachAthleteHref}
                                       className={cn(
-                                        "break-words text-sm text-foreground underline decoration-divider underline-offset-4 hover:decoration-foreground",
+                                        "break-words text-[13px] leading-snug text-foreground underline decoration-divider underline-offset-4 hover:decoration-foreground",
                                         member.isLeader
                                           ? "font-bold"
                                           : "font-medium",
@@ -733,7 +787,7 @@ export function GroupLeaderboardSection({
                                   ) : (
                                     <span
                                       className={cn(
-                                        "break-words text-sm text-foreground",
+                                        "break-words text-[13px] leading-snug text-foreground",
                                         member.isLeader
                                           ? "font-bold"
                                           : "font-medium",
@@ -743,50 +797,42 @@ export function GroupLeaderboardSection({
                                     </span>
                                   )}
                                   {member.isLeader ? (
-                                    <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-950">
+                                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-950">
                                       Leader
                                     </span>
                                   ) : null}
                                   {mode === "coach" &&
                                   (member.weekly.pendingProofCount ?? 0) > 0 ? (
-                                    <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
                                       {member.weekly.pendingProofCount} pending
                                     </span>
                                   ) : null}
-                                </div>
-                                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-default-500">
-                                  <span className="font-semibold tabular-nums text-foreground">
-                                    {formatMinutes(memberStats.totalMinutes)}
-                                  </span>
-                                  <span className="tabular-nums">
-                                    {formatDistance(memberStats.totalDistance)}
-                                  </span>
-                                  <span className="tabular-nums">
-                                    {memberStats.sessions}{" "}
-                                    {memberStats.sessions === 1
-                                      ? "session"
-                                      : "sessions"}
-                                  </span>
-                                  {memberStats.sharePercent > 0 ? (
-                                    <span className="tabular-nums">
-                                      {memberStats.sharePercent}% of crew
+                                  {memberStats.activityTypes.length > 0 ? (
+                                    <span className="inline-flex items-center gap-0.5 text-default-400">
+                                      {memberStats.activityTypes.map((type) => (
+                                        <ActivityIcon
+                                          key={`${member.slotId}-${type}`}
+                                          type={type}
+                                          className="h-3 w-3"
+                                        />
+                                      ))}
                                     </span>
                                   ) : null}
                                 </div>
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-2">
-                                {memberStats.activityTypes.length > 0 ? (
-                                  <div className="flex items-center gap-1 rounded-full border border-divider/40 bg-content1 px-2 py-0.5">
-                                    {memberStats.activityTypes.map((type) => (
-                                      <ActivityIcon
-                                        key={`${member.slotId}-${type}`}
-                                        type={type}
-                                      />
-                                    ))}
-                                  </div>
-                                ) : null}
-                                {scope === "weekly" && member.weekly.weeklyStatus ? (
+                              <div className="flex flex-wrap items-center gap-2 text-right text-xs tabular-nums">
+                                <span className="font-semibold text-foreground">
+                                  {formatMinutes(memberStats.totalMinutes)}
+                                </span>
+                                <span className="text-default-500">
+                                  {formatDistance(memberStats.totalDistance)}
+                                </span>
+                                <span className="min-w-[2.25rem] text-[11px] text-default-500">
+                                  {memberStats.sharePercent}%
+                                </span>
+                                {scope === "weekly" &&
+                                member.weekly.weeklyStatus ? (
                                   <WeeklyStatusBadge
                                     status={member.weekly.weeklyStatus}
                                   />
@@ -795,18 +841,7 @@ export function GroupLeaderboardSection({
                             </li>
                           );
                         })}
-                      </ul>
-
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-divider/50 pt-3 text-xs text-default-600">
-                        <span>
-                          Responsible{" "}
-                          {group.coaches.length > 1 ? "coaches" : "coach"}:{" "}
-                          <strong className="font-semibold text-foreground">
-                            {group.coaches.map((c) => c.name).join(" & ")}
-                          </strong>{" "}
-                          ({group.coachDisplayLabel})
-                        </span>
-                      </div>
+                      </ol>
                     </div>
                   ) : null}
                 </li>

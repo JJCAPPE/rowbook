@@ -60,7 +60,7 @@ export default function CoachOverviewPage() {
   }`;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Team overview"
         subtitle={
@@ -81,7 +81,7 @@ export default function CoachOverviewPage() {
       />
 
       {groupChallenge ? (
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div
             role="tablist"
             aria-label="Coach overview sections"
@@ -111,10 +111,10 @@ export default function CoachOverviewPage() {
 
           <Link
             href={coachGroupsHref}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-emerald-800/30 bg-emerald-950 px-3.5 py-2 text-xs font-semibold text-[#fcf8f0] transition-colors hover:bg-emerald-900"
+            className="touch-target inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-emerald-800/30 bg-emerald-950 px-3 py-1.5 text-xs font-semibold text-[#fcf8f0] transition-colors hover:bg-emerald-900"
           >
             <Trophy className="h-3.5 w-3.5 text-[#f0c44d]" aria-hidden="true" />
-            <span>Open full coach groups view</span>
+            <span>Full groups view</span>
           </Link>
         </div>
       ) : null}
@@ -131,34 +131,31 @@ export default function CoachOverviewPage() {
         <div
           role={groupChallenge ? "tabpanel" : undefined}
           aria-labelledby={groupChallenge ? "coach-tab-overview" : undefined}
-          className="space-y-6"
+          className="space-y-5"
         >
           {groupChallenge ? (
             <section
               aria-label="Winter Break Group Cup summary"
-              className="rounded-2xl border border-emerald-800/30 bg-gradient-to-br from-[#0f2e24] via-[#153c2e] to-[#112c24] p-4 text-[#fcf8f0] shadow-card sm:p-5"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-800/30 bg-gradient-to-br from-[#0f2e24] via-[#153c2e] to-[#112c24] px-4 py-2.5 text-xs text-[#fcf8f0] shadow-sm"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 space-y-1">
-                  <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#c9f2e1]">
-                    <Snowflake className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      {groupChallenge.title} · {groupChallenge.periodLabel}
-                    </span>
-                  </p>
-                  <p className="text-sm text-[#e1f1eb]">
-                    {groupChallenge.groups.length} crews ·{" "}
-                    {formatMinutes(groupChallenge.totals.cumulativeMinutes)} ·{" "}
-                    {formatDistance(groupChallenge.totals.cumulativeDistance)} combined
-                  </p>
-                </div>
-                <Link
-                  href={coachGroupsHref}
-                  className="inline-flex min-h-11 items-center rounded-xl bg-[#fcf8f0] px-3.5 py-2 text-xs font-bold text-[#0f2e24] transition-colors hover:bg-[#efe6d6]"
-                >
-                  Manage training groups
-                </Link>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span className="inline-flex items-center gap-1.5 font-bold text-[#c9f2e1]">
+                  <Snowflake className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {groupChallenge.title}
+                </span>
+                <span className="text-[#d9ebe4]">
+                  {groupChallenge.groups.length} crews ·{" "}
+                  {formatMinutes(groupChallenge.totals.cumulativeMinutes)} ·{" "}
+                  {formatDistance(groupChallenge.totals.cumulativeDistance)}
+                </span>
               </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("groups")}
+                className="touch-target inline-flex min-h-7 items-center rounded-lg bg-[#fcf8f0] px-3 py-1 text-xs font-bold text-[#0f2e24] transition-colors hover:bg-[#efe6d6]"
+              >
+                View standings
+              </button>
             </section>
           ) : null}
 

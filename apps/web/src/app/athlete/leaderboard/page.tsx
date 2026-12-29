@@ -34,50 +34,48 @@ export default function AthleteLeaderboardPage() {
   const showingGroups = hasChallenge && activeTab === "groups";
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Weekly leaderboard"
         subtitle={
           hasChallenge
-            ? "Winter Break training group standings and individual weekly rankings."
+            ? "Winter Break crew standings and individual rankings."
             : "See how the team stacks up on total minutes."
+        }
+        actions={
+          hasChallenge ? (
+            <div
+              role="tablist"
+              aria-label="Leaderboard view"
+              className={styles.tablist}
+            >
+              <button
+                type="button"
+                role="tab"
+                id="leaderboard-tab-groups"
+                aria-selected={activeTab === "groups"}
+                className={styles.tabButton}
+                onClick={() => setActiveTab("groups")}
+              >
+                Training groups
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="leaderboard-tab-individual"
+                aria-selected={activeTab === "individual"}
+                className={styles.tabButton}
+                onClick={() => setActiveTab("individual")}
+              >
+                Individual rankings
+              </button>
+            </div>
+          ) : null
         }
       />
 
-      {hasChallenge ? (
-        <div
-          role="tablist"
-          aria-label="Leaderboard view"
-          className={styles.tablist}
-        >
-          <button
-            type="button"
-            role="tab"
-            id="leaderboard-tab-groups"
-            aria-selected={activeTab === "groups"}
-            className={styles.tabButton}
-            onClick={() => setActiveTab("groups")}
-          >
-            Training groups
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="leaderboard-tab-individual"
-            aria-selected={activeTab === "individual"}
-            className={styles.tabButton}
-            onClick={() => setActiveTab("individual")}
-          >
-            Individual rankings
-          </button>
-        </div>
-      ) : null}
-
       {showingGroups && data?.groupChallenge ? (
-        <div
-          role="tabpanel"
-          aria-labelledby="leaderboard-tab-groups"
-        >
+        <div role="tabpanel" aria-labelledby="leaderboard-tab-groups">
           <GroupLeaderboardSection
             mode="athlete"
             challenge={data.groupChallenge}

@@ -32,10 +32,12 @@ export default function CoachGroupsPage() {
     [teamId, weekStartAt],
   );
 
-  const { data, isLoading, error } =
-    trpc.coach.getTrainingGroups.useQuery(queryInput);
+  const { data, isLoading, error } = trpc.coach.getTrainingGroups.useQuery(
+    queryInput,
+    { keepPreviousData: true },
+  );
 
-  if (isLoading) return <AppLoadingScreen />;
+  if (isLoading && !data) return <AppLoadingScreen />;
 
   const handleSelectWeekStart = (weekStartIso: string) => {
     const params = new URLSearchParams(searchParams.toString());
@@ -47,10 +49,10 @@ export default function CoachGroupsPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Training groups"
-        subtitle="Track crew leaders, linked coaches, cumulative break hours, and weekly compliance."
+        subtitle="Crew standings, leaders, coaches, and weekly compliance."
       />
 
       {error ? (
@@ -64,6 +66,7 @@ export default function CoachGroupsPage() {
           mode="coach"
           challenge={data.groupChallenge}
           teamId={data.teamId}
+          initialScope={weekStartParam ? "weekly" : "cumulative"}
           onSelectWeekStart={handleSelectWeekStart}
         />
       ) : (
