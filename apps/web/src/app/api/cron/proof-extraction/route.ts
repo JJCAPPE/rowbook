@@ -17,12 +17,22 @@ const handler = async (req: Request) => {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  const result = await runProofExtraction({
-    maxJobs: MAX_PROOF_EXTRACTION_JOBS_PER_RUN,
-    // Leave ninety seconds for the last provider call and final database write.
-    claimWindowMs: CLAIM_WINDOW_MS,
-  });
-  return Response.json({ ok: true, result });
+  try {
+    const result = await runProofExtraction({
+      maxJobs: MAX_PROOF_EXTRACTION_JOBS_PER_RUN,
+      // Leave ninety seconds for the last provider call and final database write.
+      claimWindowMs: CLAIM_WINDOW_MS,
+    });
+    return Response.json({ ok: true, result });
+  } catch (error) {
+    console.error("[cron/proof-extraction] failed run", {
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
+    return Response.json(
+      { ok: false, error: "proof-extraction-cron-failed" },
+      { status: 500 },
+    );
+  }
 };
 
 export { handler as GET, handler as POST };

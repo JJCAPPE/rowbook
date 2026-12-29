@@ -136,11 +136,33 @@ export type ProofExtractionResponse = EvidenceExtractionResult & {
 
 export type ProofExtractionFailureCode =
   | "configuration"
+  | "auth-invalid"
+  | "billing-quota"
   | "invalid-image"
   | "timeout"
   | "rate-limited"
   | "provider-unavailable"
   | "invalid-response";
+
+export const SERVICE_EXTRACTION_FAILURE_CODES = [
+  "configuration",
+  "auth-invalid",
+  "billing-quota",
+  "timeout",
+  "rate-limited",
+  "provider-unavailable",
+  "attempts-exhausted",
+  "storage-unavailable",
+  "worker-unavailable",
+] as const;
+
+const SERVICE_EXTRACTION_FAILURE_CODE_SET = new Set<string>(
+  SERVICE_EXTRACTION_FAILURE_CODES,
+);
+
+export const isServiceExtractionFailureCode = (
+  code: string | null | undefined,
+): boolean => Boolean(code && SERVICE_EXTRACTION_FAILURE_CODE_SET.has(code));
 
 export class ProofExtractionError extends Error {
   readonly code: ProofExtractionFailureCode;
@@ -168,7 +190,7 @@ export const setGenAI = (client: GeminiClient | null) => {
 const getGenAI = (): GeminiClient => {
   if (injectedClient) return injectedClient;
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new ProofExtractionError(
       "configuration",
@@ -240,40 +262,251 @@ Rules:
 Return only the requested JSON object.`;
 };
 
-const classifyProviderError = (error: unknown) => {
+type ProviderErrorCandidate = {
+  status?: number;
+  name?: string;
+  message?: string;
+  providerCode?: string | null;
+  providerCodes?: string[];
+  providerType?: string | null;
+  provider?: "openai" | "gemini";
+};
+
+const BILLING_QUOTA_CODES = new Set([
+  "insufficient_quota",
+  "billing_hard_limit_reached",
+  "billing_not_active",
+  "billing_not_enabled",
+  "account_deactivated",
+  "quota_exceeded",
+  "spending_limit_reached",
+]);
+
+const AUTH_INVALID_CODES = new Set([
+  "invalid_api_key",
+  "expired_api_key",
+  "api_key_invalid",
+  "api_key_expired",
+  "incorrect_api_key",
+  "authentication_error",
+  "unauthenticated",
+  "permission_denied",
+]);
+
+const BILLING_QUOTA_MESSAGE_PATTERN =
+  /insufficient[_\s-]?quota|exceeded your current quota|check your plan and billing|billing(?:[_\s-]+is)?[_\s-]+(?:hard[_\s-]?limit|not[_\s-]?active|not[_\s-]?enabled|disabled|required|expired)|out of credits|insufficient credits|credit balance|payment required|spending limit|monthly spend limit/i;
+
+const AUTH_INVALID_MESSAGE_PATTERN =
+  /invalid[_\s-]?api[_\s-]?key|incorrect api key|api key (?:expired|invalid|not valid|revoked)|api_key_invalid|unauthenticated|authentication failed/i;
+
+const readProviderErrorDetails = (
+  payload: unknown,
+): { code: string | null; codes: string[]; type: string | null; message: string | null } => {
+  if (!payload || typeof payload !== "object") {
+    return { code: null, codes: [], type: null, message: null };
+  }
+  const root = payload as Record<string, unknown>;
+  const nested =
+    root.error && typeof root.error === "object"
+      ? (root.error as Record<string, unknown>)
+      : root;
+
+  const detailReasons: string[] = [];
+  if (Array.isArray(nested.details)) {
+    for (const detail of nested.details) {
+      if (detail && typeof detail === "object") {
+        const record = detail as Record<string, unknown>;
+        if (typeof record.reason === "string" && record.reason.trim().length > 0) {
+          detailReasons.push(record.reason.trim());
+        }
+      }
+    }
+  }
+  const codeCandidates: unknown[] = [
+    ...detailReasons,
+    nested.code,
+    nested.status,
+    root.code,
+  ];
+  const codes = [
+    ...new Set(
+      codeCandidates
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim()),
+    ),
+  ];
+  const code = codes[0] ?? null;
+  const type = typeof nested.type === "string" && nested.type.trim().length > 0
+    ? nested.type.trim()
+    : null;
+  const message =
+    typeof nested.message === "string" && nested.message.trim().length > 0
+      ? nested.message
+      : null;
+
+  return { code, codes, type, message };
+};
+
+const parseProviderErrorResponse = async (
+  response: Response,
+  provider: "openai" | "gemini",
+): Promise<ProviderErrorCandidate> => {
+  try {
+    const text = await response.text();
+    if (!text) return { status: response.status, provider };
+    try {
+      const parsed: unknown = JSON.parse(text);
+      const details = readProviderErrorDetails(parsed);
+      return {
+        status: response.status,
+        provider,
+        providerCode: details.code,
+        providerCodes: details.codes,
+        providerType: details.type,
+        message: details.message ?? undefined,
+      };
+    } catch {
+      return { status: response.status, provider, message: text.slice(0, 500) };
+    }
+  } catch {
+    return { status: response.status, provider };
+  }
+};
+
+const extractSdkErrorCandidate = (
+  error: unknown,
+  provider: "openai" | "gemini",
+): ProviderErrorCandidate => {
+  const raw = error as {
+    status?: number;
+    code?: string | number;
+    name?: string;
+    message?: string;
+  };
+  let details = {
+    code: null as string | null,
+    codes: [] as string[],
+    type: null as string | null,
+    message: raw?.message ?? null,
+  };
+  if (typeof raw?.message === "string" && raw.message.trim().startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(raw.message);
+      const nested = readProviderErrorDetails(parsed);
+      details = {
+        code: nested.code,
+        codes: nested.codes,
+        type: nested.type,
+        message: nested.message ?? raw.message,
+      };
+    } catch {
+      // Keep raw message for pattern matching only; never expose to users.
+    }
+  }
+  const topCode = typeof raw?.code === "string" ? raw.code.trim() : null;
+  const providerCodes = [
+    ...new Set([
+      ...details.codes,
+      ...(topCode ? [topCode] : []),
+    ]),
+  ];
+  return {
+    status: typeof raw?.status === "number" ? raw.status : undefined,
+    name: typeof raw?.name === "string" ? raw.name : undefined,
+    message: details.message ?? undefined,
+    providerCode: details.code ?? topCode,
+    providerCodes,
+    providerType: details.type,
+    provider,
+  };
+};
+
+const logProviderFailure = (
+  candidate: ProviderErrorCandidate,
+  classified: ProofExtractionError,
+) => {
+  console.warn("[proof-extraction] provider failure", {
+    provider: candidate.provider ?? "unknown",
+    status: candidate.status ?? null,
+    failureCode: classified.code,
+    providerErrorCode: candidate.providerCode ?? candidate.providerType ?? null,
+    retryable: classified.retryable,
+  });
+};
+
+const classifyProviderError = (
+  error: unknown,
+  provider?: "openai" | "gemini",
+) => {
   if (error instanceof ProofExtractionError) return error;
 
-  const candidate = error as { status?: number; name?: string; message?: string };
-  if (candidate.status === 429) {
-    return new ProofExtractionError(
-      "rate-limited",
-      "Automatic photo checking is busy and will retry shortly.",
-      true,
-    );
-  }
+  const candidate: ProviderErrorCandidate =
+    error && typeof error === "object" && "providerCode" in error
+      ? (error as ProviderErrorCandidate)
+      : extractSdkErrorCandidate(error, provider ?? "openai");
+
+  const normalizedCodes = [
+    ...(candidate.providerCodes ?? []),
+    ...(candidate.providerCode ? [candidate.providerCode] : []),
+    ...(candidate.providerType ? [candidate.providerType] : []),
+  ].map((item) => item.toLowerCase());
+  const message = candidate.message ?? "";
+
+  let classified: ProofExtractionError;
+
   if (
     candidate.name === "AbortError" ||
     candidate.name === "TimeoutError" ||
-    /timeout/i.test(candidate.message ?? "")
+    /timeout/i.test(message)
   ) {
-    return new ProofExtractionError(
+    classified = new ProofExtractionError(
       "timeout",
       "Automatic photo checking took too long and will retry.",
       true,
     );
-  }
-  if (candidate.status && candidate.status >= 400 && candidate.status < 500) {
-    return new ProofExtractionError(
-      "configuration",
-      "Automatic photo checking is temporarily unavailable.",
+  } else if (
+    candidate.status === 402 ||
+    normalizedCodes.some((code) => BILLING_QUOTA_CODES.has(code)) ||
+    BILLING_QUOTA_MESSAGE_PATTERN.test(message)
+  ) {
+    classified = new ProofExtractionError(
+      "billing-quota",
+      "Automatic photo checking is temporarily unavailable. This workout has been sent for manual review.",
       false,
     );
+  } else if (
+    candidate.status === 401 ||
+    candidate.status === 403 ||
+    normalizedCodes.some((code) => AUTH_INVALID_CODES.has(code)) ||
+    AUTH_INVALID_MESSAGE_PATTERN.test(message)
+  ) {
+    classified = new ProofExtractionError(
+      "auth-invalid",
+      "Automatic photo checking is temporarily unavailable. This workout has been sent for manual review.",
+      false,
+    );
+  } else if (candidate.status === 429) {
+    classified = new ProofExtractionError(
+      "rate-limited",
+      "Automatic photo checking is busy and will retry shortly.",
+      true,
+    );
+  } else if (candidate.status && candidate.status >= 400 && candidate.status < 500) {
+    classified = new ProofExtractionError(
+      "configuration",
+      "Automatic photo checking is temporarily unavailable. This workout has been sent for manual review.",
+      false,
+    );
+  } else {
+    classified = new ProofExtractionError(
+      "provider-unavailable",
+      "Automatic photo checking is temporarily unavailable and will retry.",
+      true,
+    );
   }
-  return new ProofExtractionError(
-    "provider-unavailable",
-    "Automatic photo checking is temporarily unavailable and will retry.",
-    true,
-  );
+
+  logProviderFailure(candidate, classified);
+  return classified;
 };
 
 const getImageMimeTypes = (imageBuffers: Buffer[]) => {
@@ -431,17 +664,20 @@ export const extractProofBatch = async (
   }
 
   const mimeTypes = getImageMimeTypes(imageBuffers);
-  const apiKey = process.env.OPENAI_API_KEY;
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     throw new ProofExtractionError(
       "configuration",
-      "Automatic photo checking is temporarily unavailable.",
+      "Automatic photo checking is temporarily unavailable. This workout has been sent for manual review.",
       false,
     );
   }
 
   const referenceDate = options.referenceDate ?? nowInZone().toJSDate();
-  const model = options.model ?? process.env.OPENAI_MODEL ?? DEFAULT_EXTRACTION_MODEL;
+  const model =
+    options.model?.trim() ||
+    process.env.OPENAI_MODEL?.trim() ||
+    DEFAULT_EXTRACTION_MODEL;
   const startedAt = Date.now();
   let responseBody: unknown;
   try {
@@ -479,7 +715,12 @@ export const extractProofBatch = async (
         max_output_tokens: 2000,
       }),
     });
-    if (!response.ok) throw classifyProviderError({ status: response.status });
+    if (!response.ok) {
+      throw classifyProviderError(
+        await parseProviderErrorResponse(response, "openai"),
+        "openai",
+      );
+    }
     responseBody = await response.json();
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -489,7 +730,7 @@ export const extractProofBatch = async (
         false,
       );
     }
-    throw classifyProviderError(error);
+    throw classifyProviderError(error, "openai");
   }
 
   const parsed = OpenAIResponseSchema.safeParse(responseBody);
@@ -534,7 +775,10 @@ export const extractProofWithGeminiBatch = async (
 ): Promise<ProofExtractionResponse> => {
   const mimeTypes = getImageMimeTypes(imageBuffers);
   const referenceDate = options.referenceDate ?? nowInZone().toJSDate();
-  const model = options.model ?? process.env.GEMINI_MODEL ?? DEFAULT_GEMINI_EXTRACTION_MODEL;
+  const model =
+    options.model?.trim() ||
+    process.env.GEMINI_MODEL?.trim() ||
+    DEFAULT_GEMINI_EXTRACTION_MODEL;
   const startedAt = Date.now();
 
   let response;
@@ -565,7 +809,7 @@ export const extractProofWithGeminiBatch = async (
       },
     });
   } catch (error) {
-    throw classifyProviderError(error);
+    throw classifyProviderError(error, "gemini");
   }
 
   return {

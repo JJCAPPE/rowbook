@@ -58,6 +58,43 @@ const stateLabels: Record<ReviewState, string> = {
   COMPLETED: "Reviewed",
 };
 
+const getDegradedBannerCopy = (failureCode: string | null) => {
+  if (failureCode === "billing-quota") {
+    return "Automatic photo checking is paused because AI provider billing or credits need attention. Workouts are routed here for manual review and can be approved or rejected normally.";
+  }
+  if (failureCode === "auth-invalid" || failureCode === "configuration") {
+    return "Automatic photo checking is unavailable because the AI provider API key or configuration needs attention. Workouts are routed here for manual review and can be approved or rejected normally.";
+  }
+  return "Automatic photo checking is temporarily experiencing issues. Workouts are routed here for manual review and can be approved or rejected normally.";
+};
+
+const getMissingExtractionCopy = (
+  status: ProofExtractionStatus | null,
+  failureCode: string | null,
+) => {
+  if (
+    failureCode === "billing-quota" ||
+    failureCode === "auth-invalid" ||
+    failureCode === "configuration"
+  ) {
+    return "Automatic photo checking is unavailable right now. Review the photo manually.";
+  }
+  if (
+    failureCode === "provider-unavailable" ||
+    failureCode === "rate-limited" ||
+    failureCode === "timeout" ||
+    failureCode === "attempts-exhausted" ||
+    failureCode === "storage-unavailable" ||
+    failureCode === "worker-unavailable"
+  ) {
+    return "Automatic photo checking could not finish. Review the photo manually.";
+  }
+  if (status === "PENDING" || status === "PROCESSING" || status === "NOT_CHECKED") {
+    return "Automatic photo checking is still in progress. You can review the photo manually now.";
+  }
+  return "No reliable values could be read automatically.";
+};
+
 function ReviewEvidence({
   entryId,
   version,
@@ -146,6 +183,10 @@ export default function CoachReviewQueuePage() {
   const [hiddenEntryIds, setHiddenEntryIds] = useState<string[]>([]);
   const [rejectingEntryId, setRejectingEntryId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
+  const [retryFeedback, setRetryFeedback] = useState<{
+    tone: "info" | "error";
+    message: string;
+  } | null>(null);
 
   const weekStartParam = searchParams.get("weekStartAt");
   const teamId = searchParams.get("teamId") ?? undefined;
@@ -159,6 +200,7 @@ export default function CoachReviewQueuePage() {
     setCursorStack([undefined]);
     setHiddenEntryIds([]);
     setRowErrors({});
+    setRetryFeedback(null);
   }, [reviewState, teamId, weekStartParam]);
 
   const cursor = cursorStack[cursorStack.length - 1];
@@ -176,11 +218,48 @@ export default function CoachReviewQueuePage() {
     keepPreviousData: true,
   });
   const entries = (queue.data?.entries ?? []) as ReviewEntry[];
+  const extractionHealth = queue.data?.extractionHealth ?? null;
   const visibleEntries = entries.filter(
     (entry) => !hiddenEntryIds.includes(entry.id),
   );
 
   const review = trpc.coach.overrideValidationStatus.useMutation();
+  const retryFailed = trpc.coach.retryFailedChecks.useMutation();
+
+  const handleRetryFailedChecks = useCallback(async () => {
+    setRetryFeedback(null);
+    try {
+      const result = await retryFailed.mutateAsync({
+        ...(teamId ? { teamId } : {}),
+        ...(weekStartAt ? { weekStartAt } : {}),
+      });
+      setRetryFeedback({
+        tone: "info",
+        message:
+          result.requeuedCount > 0
+            ? `Re-queued ${result.requeuedCount} workout${result.requeuedCount === 1 ? "" : "s"} for automatic checking.`
+            : "No failed workouts needed re-checking.",
+      });
+      void Promise.all([
+        utils.coach.getReviewQueue.invalidate(),
+        utils.coach.getTeamOverview.invalidate(),
+      ]);
+    } catch (error) {
+      setRetryFeedback({
+        tone: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Could not restart automatic photo checks. Try again.",
+      });
+    }
+  }, [
+    retryFailed,
+    teamId,
+    utils.coach.getReviewQueue,
+    utils.coach.getTeamOverview,
+    weekStartAt,
+  ]);
 
   const handleReview = useCallback(
     async (
@@ -246,6 +325,46 @@ export default function CoachReviewQueuePage() {
         ))}
       </div>
 
+      {extractionHealth &&
+      (extractionHealth.degraded || extractionHealth.retryableFailedCount > 0) ? (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-2xl border border-amber-300/80 bg-amber-50/90 p-4 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-1">
+            <p className="font-semibold">
+              Manual review fallback active
+            </p>
+            <p className="text-amber-900">
+              {getDegradedBannerCopy(extractionHealth.latestFailureCode)}
+            </p>
+            {retryFeedback ? (
+              <p
+                className={
+                  retryFeedback.tone === "error"
+                    ? "font-medium text-rose-700"
+                    : "font-medium text-emerald-800"
+                }
+              >
+                {retryFeedback.message}
+              </p>
+            ) : null}
+          </div>
+          {extractionHealth.retryableFailedCount > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="min-h-11 shrink-0 bg-white/80"
+              disabled={retryFailed.isLoading}
+              onClick={() => void handleRetryFailedChecks()}
+            >
+              {retryFailed.isLoading ? <Spinner size="sm" /> : null}
+              Retry automatic checks ({extractionHealth.retryableFailedCount})
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <Card className="space-y-4 p-3 sm:p-5">
         {queue.isLoading && !queue.data ? (
           <div
@@ -287,7 +406,11 @@ export default function CoachReviewQueuePage() {
                     <div className="flex flex-wrap gap-2 empty:hidden">
                       {entry.proofExtractionStatus === "PROCESSING" ||
                       entry.proofExtractionStatus === "PENDING" ? (
-                        <Badge tone="pending">Photo check running</Badge>
+                        <Badge tone="pending">
+                          {entry.extractionFailureCode
+                            ? "Photo check retrying"
+                            : "Photo check running"}
+                        </Badge>
                       ) : null}
                       {entry.proofExtractionStatus === "FAILED" ? (
                         <Badge tone="danger">Photo check needs help</Badge>
@@ -352,11 +475,14 @@ export default function CoachReviewQueuePage() {
                     />
                   ) : (
                     <p className="text-sm text-default-500">
-                      No reliable values could be read automatically.
+                      {getMissingExtractionCopy(
+                        entry.proofExtractionStatus,
+                        entry.extractionFailureCode,
+                      )}
                     </p>
                   )}
 
-                  {reviewState === "NEEDS_REVIEW" ? (
+                  {reviewState !== "COMPLETED" ? (
                     <div className="flex flex-wrap gap-2">
                       <Button
                         variant="outline"

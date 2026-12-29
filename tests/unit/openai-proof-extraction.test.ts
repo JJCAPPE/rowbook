@@ -5,6 +5,7 @@ import type { GenerateContentParameters } from "@google/genai";
 import {
   extractProof,
   extractProofBatch,
+  isServiceExtractionFailureCode,
   ProofExtractionError,
   setGenAI,
 } from "../../apps/web/src/server/services/proof-extraction-service.ts";
@@ -149,6 +150,18 @@ test("OpenAI respects its model override independently of the Gemini model", asy
   assert.deepEqual(requestedModels, ["openai-model-override", "per-request-model"]);
 });
 
+test("blank OpenAI model env falls back to the default model", async (t) => {
+  configureEnvironment(t, { OPENAI_MODEL: "   " });
+  const requestedModels: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    requestedModels.push(JSON.parse(String(init?.body)).model);
+    return Response.json(responseBody());
+  });
+
+  assert.equal((await extractProof(jpeg)).metadata.model, "gpt-6-luna");
+  assert.deepEqual(requestedModels, ["gpt-6-luna"]);
+});
+
 test("explicit Gemini selection keeps the alternate provider available", async (t) => {
   configureEnvironment(t, { PROOF_EXTRACTION_PROVIDER: "gemini", GEMINI_MODEL: "gemini-model-override" });
   const fetch = t.mock.method(globalThis, "fetch", async () => {
@@ -259,14 +272,20 @@ test("provider failures are sanitized and never silently fall back to Gemini", a
       },
     },
   } as unknown as Parameters<typeof setGenAI>[0]);
-  for (const [status, code, retryable] of [
-    [401, "configuration", false],
-    [429, "rate-limited", true],
-    [503, "provider-unavailable", true],
+  for (const [label, status, errorBody, code, retryable] of [
+    ["HTTP 401 invalid key", 401, { code: "invalid_api_key", message: "private-provider-detail test-openai-key" }, "auth-invalid", false],
+    ["HTTP 403 forbidden key", 403, { message: "private-provider-detail test-openai-key" }, "auth-invalid", false],
+    ["HTTP 402 payment required", 402, { message: "private-provider-detail payment required" }, "billing-quota", false],
+    ["HTTP 429 insufficient_quota", 429, { code: "insufficient_quota", type: "insufficient_quota", message: "You exceeded your current quota, please check your plan and billing details. private-provider-detail" }, "billing-quota", false],
+    ["HTTP 400 billing hard limit", 400, { code: "billing_hard_limit_reached", message: "Billing hard limit has been reached. private-provider-detail" }, "billing-quota", false],
+    ["HTTP 403 billing not active", 403, { code: "billing_not_active", message: "Account billing is not active. private-provider-detail" }, "billing-quota", false],
+    ["HTTP 404 missing model", 404, { code: "model_not_found", message: "private-provider-detail" }, "configuration", false],
+    ["HTTP 429 transient rate limit", 429, { code: "rate_limit_exceeded", type: "requests", message: "Rate limit reached for requests. private-provider-detail" }, "rate-limited", true],
+    ["HTTP 503 provider unavailable", 503, { message: "private-provider-detail test-openai-key" }, "provider-unavailable", true],
   ] as const) {
-    await t.test(`HTTP ${status}`, async (child) => {
+    await t.test(label, async (child) => {
       const fetch = child.mock.method(globalThis, "fetch", async () => Response.json({
-        error: { message: "private-provider-detail test-openai-key" },
+        error: errorBody,
       }, { status }));
       await assertExtractionFailure(() => extractProof(jpeg), code, retryable);
       assert.equal(fetch.mock.callCount(), 1);
@@ -293,9 +312,65 @@ test("provider failures are sanitized and never silently fall back to Gemini", a
   assert.equal(geminiCalls, 0);
 });
 
+test("Gemini billing and auth failures fail fast for manual review without leaking secrets", async (t) => {
+  for (const [label, error, code, retryable] of [
+    [
+      "Gemini invalid API key",
+      Object.assign(new Error(JSON.stringify({
+        error: {
+          code: 400,
+          message: "API key not valid. private-provider-detail test-gemini-key",
+          status: "INVALID_ARGUMENT",
+          details: [{ reason: "API_KEY_INVALID" }],
+        },
+      })), { status: 400 }),
+      "auth-invalid",
+      false,
+    ],
+    [
+      "Gemini billing disabled",
+      Object.assign(new Error(JSON.stringify({
+        error: {
+          code: 403,
+          message: "Billing is not enabled. private-provider-detail",
+          status: "PERMISSION_DENIED",
+          details: [{ reason: "BILLING_NOT_ENABLED" }],
+        },
+      })), { status: 403 }),
+      "billing-quota",
+      false,
+    ],
+    [
+      "Gemini quota exceeded",
+      Object.assign(new Error("You exceeded your current quota. Check your plan and billing details. private-provider-detail"), { status: 429 }),
+      "billing-quota",
+      false,
+    ],
+    [
+      "Gemini transient 429",
+      Object.assign(new Error("Resource temporarily busy. private-provider-detail"), { status: 429 }),
+      "rate-limited",
+      true,
+    ],
+  ] as const) {
+    await t.test(label, async (child) => {
+      configureEnvironment(child, { PROOF_EXTRACTION_PROVIDER: "gemini" });
+      setGenAI({
+        models: {
+          generateContent: async () => {
+            throw error;
+          },
+        },
+      } as unknown as Parameters<typeof setGenAI>[0]);
+      await assertExtractionFailure(() => extractProof(jpeg), code, retryable);
+    });
+  }
+});
+
 test("missing OpenAI configuration and invalid providers fail before any request", async (t) => {
   for (const { label, overrides } of [
     { label: "missing OpenAI key", overrides: { OPENAI_API_KEY: undefined } },
+    { label: "whitespace OpenAI key", overrides: { OPENAI_API_KEY: "   " } },
     { label: "invalid provider", overrides: { PROOF_EXTRACTION_PROVIDER: "unsupported-provider" } },
   ]) {
     await t.test(label, async (child) => {
@@ -309,5 +384,24 @@ test("missing OpenAI configuration and invalid providers fail before any request
       assert.equal(fetch.mock.callCount(), 0);
       assert.equal(geminiCalls, 0);
     });
+  }
+});
+
+test("service failure classification separates operational outages from image issues", () => {
+  for (const code of [
+    "billing-quota",
+    "auth-invalid",
+    "configuration",
+    "rate-limited",
+    "timeout",
+    "provider-unavailable",
+    "attempts-exhausted",
+    "storage-unavailable",
+    "worker-unavailable",
+  ]) {
+    assert.equal(isServiceExtractionFailureCode(code), true, `expected ${code} to be a service failure`);
+  }
+  for (const code of ["invalid-image", "invalid-response", "E2E_INJECTED", null, undefined]) {
+    assert.equal(isServiceExtractionFailureCode(code), false, `expected ${String(code)} not to be a service failure`);
   }
 });

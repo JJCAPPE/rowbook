@@ -1,6 +1,7 @@
 import { prisma } from "@/db/client";
 import type { Prisma } from "@prisma/client";
 import { ActivityType, ValidationStatus, EntryStatus } from "@rowbook/shared";
+import { STALE_CHECKING_THRESHOLD_MS } from "@/server/repositories/evidence-extraction-jobs";
 
 const athleteEntrySelect = {
   id: true,
@@ -199,6 +200,61 @@ export const listEntriesByAthleteSinceWeekStart = (
   });
 };
 
+export const buildReviewQueueStateFilter = (
+  state: "NEEDS_REVIEW" | "CHECKING" | "COMPLETED",
+  now = new Date(),
+): Prisma.TrainingEntryWhereInput => {
+  if (state === "COMPLETED") {
+    return { reviewedAt: { not: null } };
+  }
+
+  const staleCheckingCutoff = new Date(
+    now.getTime() - STALE_CHECKING_THRESHOLD_MS,
+  );
+  const freshCheckingJobFilter: Prisma.EvidenceExtractionJobWhereInput = {
+    status: { in: ["NOT_CHECKED", "PENDING", "PROCESSING"] },
+    failureCode: null,
+    updatedAt: { gt: staleCheckingCutoff },
+  };
+
+  if (state === "CHECKING") {
+    return {
+      reviewedAt: null,
+      validationStatus: { in: ["NOT_CHECKED", "PENDING"] },
+      evidenceExtractionJob: { is: freshCheckingJobFilter },
+    };
+  }
+
+  return {
+    reviewedAt: null,
+    OR: [
+      { validationStatus: "EXTRACTION_INCOMPLETE" },
+      {
+        validationStatus: "PENDING",
+        evidenceExtractionJob: {
+          is: { status: { in: ["COMPLETED", "FAILED"] } },
+        },
+      },
+      {
+        validationStatus: { in: ["NOT_CHECKED", "PENDING"] },
+        evidenceExtractionJob: {
+          is: {
+            status: { in: ["NOT_CHECKED", "PENDING", "PROCESSING"] },
+            OR: [
+              { failureCode: { not: null } },
+              { updatedAt: { lte: staleCheckingCutoff } },
+            ],
+          },
+        },
+      },
+      {
+        validationStatus: { in: ["NOT_CHECKED", "PENDING"] },
+        evidenceExtractionJob: { is: null },
+      },
+    ],
+  };
+};
+
 export const listEntriesForReview = (
   teamId: string,
   options: {
@@ -207,33 +263,10 @@ export const listEntriesForReview = (
     state: "NEEDS_REVIEW" | "CHECKING" | "COMPLETED";
     cursor?: string;
     limit: number;
+    now?: Date;
   },
 ) => {
-  const stateFilter: Prisma.TrainingEntryWhereInput =
-    options.state === "COMPLETED"
-      ? { reviewedAt: { not: null } }
-      : options.state === "CHECKING"
-        ? {
-            reviewedAt: null,
-            validationStatus: { in: ["NOT_CHECKED", "PENDING"] },
-            evidenceExtractionJob: {
-              status: { in: ["NOT_CHECKED", "PENDING", "PROCESSING"] },
-            },
-          }
-        : {
-            reviewedAt: null,
-            OR: [
-              { validationStatus: "EXTRACTION_INCOMPLETE" },
-              {
-                validationStatus: "PENDING",
-                evidenceExtractionJob: { status: { in: ["COMPLETED", "FAILED"] } },
-              },
-              {
-                validationStatus: { in: ["NOT_CHECKED", "PENDING"] },
-                evidenceExtractionJob: null,
-              },
-            ],
-          };
+  const stateFilter = buildReviewQueueStateFilter(options.state, options.now);
 
   return prisma.trainingEntry.findMany({
     where: {

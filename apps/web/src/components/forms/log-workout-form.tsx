@@ -159,7 +159,10 @@ type SaveStatus =
   | "saved"
   | "checking"
   | "needs-review"
+  | "manual-review"
   | "rejected";
+
+const CHECKING_POLL_TIMEOUT_MS = 30_000;
 
 const defaultValues: FormValues = {
   activityType: "ERG",
@@ -871,10 +874,23 @@ export const LogWorkoutForm = () => {
   }, [readyProofImageIds, setValue, shouldValidateProofImages]);
 
   useEffect(() => {
+    if (!checkingEntryId) return;
+    const timer = setTimeout(() => {
+      setCheckingEntryId(null);
+      setSaveStatus((current) =>
+        current === "checking" ? "manual-review" : current,
+      );
+    }, CHECKING_POLL_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [checkingEntryId]);
+
+  useEffect(() => {
     const validationStatus = entryStatus.data?.validationStatus;
     if (!validationStatus || !checkingEntryId) return;
     const proofExtractionStatus = entryStatus.data?.proofExtractionStatus;
+    const extractionFailed = Boolean(entryStatus.data?.extractionFailed);
     if (
+      !extractionFailed &&
       (validationStatus === "NOT_CHECKED" || validationStatus === "PENDING") &&
       (proofExtractionStatus === "NOT_CHECKED" ||
         proofExtractionStatus === "PENDING" ||
@@ -889,7 +905,9 @@ export const LogWorkoutForm = () => {
         ? "saved"
         : validationStatus === "REJECTED"
           ? "rejected"
-          : "needs-review",
+          : extractionFailed
+            ? "manual-review"
+            : "needs-review",
     );
     void Promise.allSettled([
       utils.athlete.getDashboard.invalidate(),
@@ -900,6 +918,7 @@ export const LogWorkoutForm = () => {
     ]);
   }, [
     checkingEntryId,
+    entryStatus.data?.extractionFailed,
     entryStatus.data?.validationStatus,
     entryStatus.data?.proofExtractionStatus,
     utils,
@@ -1472,6 +1491,23 @@ export const LogWorkoutForm = () => {
             className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800"
           >
             Workout saved. Photo verified. Your entered minutes count toward totals.
+          </div>
+        ) : saveStatus === "manual-review" ? (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          >
+            <span className="font-semibold">
+              Workout saved and sent for coach review.
+            </span>{" "}
+            Automatic photo checking is currently unavailable or taking longer
+            than usual, so a coach will review your workout manually. Minutes
+            count toward totals once verified. You can check the status anytime
+            in{" "}
+            <Link href="/athlete/history" className="font-semibold underline">
+              your history
+            </Link>
+            .
           </div>
         ) : saveStatus === "needs-review" ? (
           <div

@@ -588,10 +588,16 @@ export const getEntryValidationStatus = async (athleteId: string, entryId: strin
       validationStatus: true,
       rejectionNote: true,
       version: true,
-      evidenceExtractionJob: { select: { status: true } },
+      evidenceExtractionJob: { select: { status: true, failureCode: true } },
     },
   });
   if (!entry) return null;
   const { evidenceExtractionJob, ...status } = entry;
-  return { ...status, proofExtractionStatus: evidenceExtractionJob?.status ?? null };
+  return {
+    ...status,
+    proofExtractionStatus: evidenceExtractionJob?.status ?? null,
+    extractionFailed:
+      evidenceExtractionJob?.status === "FAILED" ||
+      Boolean(evidenceExtractionJob?.failureCode),
+  };
 };
