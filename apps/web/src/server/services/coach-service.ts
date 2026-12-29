@@ -16,6 +16,12 @@ import {
   listEntriesByTeamWeek,
   listEntriesForReview,
 } from "@/server/repositories/training-entries";
+import {
+  getTeamExtractionHealth,
+  requeueFailedEvidenceExtractionJobs,
+} from "@/server/repositories/evidence-extraction-jobs";
+import { runProofExtraction } from "@/server/jobs/proof-extraction";
+import { runInBackground } from "@/server/utils/background";
 import { listTeamAthletes, getUserById } from "@/server/repositories/users";
 import { getWeeklyRequirement } from "@/server/repositories/weekly-requirements";
 import { getAthleteHistoryWithEntries } from "@/server/services/athlete-service";
@@ -283,13 +289,16 @@ export const getReviewQueue = async (
     ? getWeekStartAt(inputWeekStartAt)
     : getWeekStartAt(new Date());
   const weekEndAt = getWeekEndAt(weekStartAt);
-  const rows = await listEntriesForReview(team.id, {
-    weekStartAt,
-    weekEndAt,
-    state,
-    cursor,
-    limit,
-  });
+  const [rows, extractionHealth] = await Promise.all([
+    listEntriesForReview(team.id, {
+      weekStartAt,
+      weekEndAt,
+      state,
+      cursor,
+      limit,
+    }),
+    getTeamExtractionHealth(team.id, weekStartAt, weekEndAt),
+  ]);
   const hasMore = rows.length > limit;
   const entries = hasMore ? rows.slice(0, limit) : rows;
 
@@ -298,6 +307,7 @@ export const getReviewQueue = async (
     weekStartAt,
     weekEndAt,
     state,
+    extractionHealth,
     nextCursor: hasMore ? (entries.at(-1)?.id ?? null) : null,
     entries: entries.map((entry) => {
       const extraction = entry.evidenceExtractionJob;
@@ -385,6 +395,35 @@ export const getReviewEvidence = async (
   );
 
   return { entryId: entry.id, version: entry.version, images };
+};
+
+export const retryFailedProofChecks = async (
+  actorId: string,
+  teamId?: string,
+  inputWeekStartAt?: Date,
+) => {
+  const team = await getAuthorizedTeam(actorId, teamId);
+  if (!team) {
+    throw new Error("Team not found or access denied.");
+  }
+
+  const weekStartAt = inputWeekStartAt
+    ? getWeekStartAt(inputWeekStartAt)
+    : getWeekStartAt(new Date());
+  const weekEndAt = getWeekEndAt(weekStartAt);
+  const { requeuedCount } = await requeueFailedEvidenceExtractionJobs(
+    team.id,
+    weekStartAt,
+    weekEndAt,
+  );
+
+  if (requeuedCount > 0) {
+    runInBackground("Manual retry proof extraction failed", () =>
+      runProofExtraction({ maxJobs: Math.min(requeuedCount, 20) }),
+    );
+  }
+
+  return { requeuedCount };
 };
 
 export const getWeeklySettings = async (

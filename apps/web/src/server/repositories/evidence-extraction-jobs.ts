@@ -9,8 +9,15 @@ import {
 } from "@prisma/client";
 import type { EvidenceExtractionResult } from "@rowbook/shared";
 
+import {
+  isServiceExtractionFailureCode,
+  SERVICE_EXTRACTION_FAILURE_CODES,
+} from "@/server/services/proof-extraction-service";
+
 export const MAX_EVIDENCE_EXTRACTION_ATTEMPTS = 3;
 export const EVIDENCE_EXTRACTION_LEASE_MS = 2 * 60 * 1000;
+export const STALE_CHECKING_THRESHOLD_MS = 5 * 60 * 1000;
+const EXTRACTION_HEALTH_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 const MUTABLE_AUTOMATIC_STATUSES: ValidationStatus[] = [
   "NOT_CHECKED",
@@ -27,6 +34,12 @@ const hasHistoricalEntry = Prisma.sql`EXISTS (
   SELECT 1 FROM "TrainingEntry" AS entry
   WHERE entry."creditPolicyVersion" = 1
     AND (entry."id" = job."entryId" OR entry."evidenceKey" = job."evidenceKey")
+)`;
+
+const hasReviewedEntry = Prisma.sql`EXISTS (
+  SELECT 1 FROM "TrainingEntry" AS entry
+  WHERE (entry."id" = job."entryId" OR entry."evidenceKey" = job."evidenceKey")
+    AND (entry."reviewedAt" IS NOT NULL OR entry."reviewedById" IS NOT NULL)
 )`;
 
 const isHistoricalEvidenceJob = async (tx: TransactionClient, jobId: string) => {
@@ -242,6 +255,9 @@ export const claimNextEvidenceExtractionJob = async (options?: {
   const jobFilter = options?.jobId
     ? Prisma.sql`AND "id" = ${options.jobId}`
     : Prisma.empty;
+  const skipReviewedFilter = options?.jobId
+    ? Prisma.empty
+    : Prisma.sql`AND NOT ${hasReviewedEntry}`;
 
   const queueResults = await prisma.$transaction(async (tx) => {
     const results = await tx.$queryRaw<
@@ -261,6 +277,7 @@ export const claimNextEvidenceExtractionJob = async (options?: {
           "updatedAt" = ${nowUtc}
       WHERE "attempts" >= ${MAX_EVIDENCE_EXTRACTION_ATTEMPTS}
         AND NOT ${hasHistoricalEntry}
+        ${skipReviewedFilter}
         ${jobFilter}
         AND "nextAttemptAt" <= ${nowUtc}
         AND (
@@ -276,6 +293,7 @@ export const claimNextEvidenceExtractionJob = async (options?: {
       FROM "EvidenceExtractionJob" AS job
       WHERE "attempts" < ${MAX_EVIDENCE_EXTRACTION_ATTEMPTS}
         AND NOT ${hasHistoricalEntry}
+        ${skipReviewedFilter}
         ${jobFilter}
         AND "nextAttemptAt" <= ${nowUtc}
         AND (
@@ -690,5 +708,152 @@ export const recordEvidenceExtractionFailure = async (input: {
       nextAttemptAt: shouldRetry ? nextAttemptAt : null,
       appliedToEntry,
     } as const;
+  });
+};
+
+export type TeamExtractionHealth = {
+  degraded: boolean;
+  latestFailureCode: string | null;
+  retryableFailedCount: number;
+};
+
+export const getTeamExtractionHealth = async (
+  teamId: string,
+  weekStartAt: Date,
+  weekEndAt: Date,
+  now = new Date(),
+): Promise<TeamExtractionHealth> => {
+  const lookbackCutoff = new Date(now.getTime() - EXTRACTION_HEALTH_LOOKBACK_MS);
+  const serviceFailureCodes = [...SERVICE_EXTRACTION_FAILURE_CODES];
+
+  const [latestFinishedJob, retryableFailedCount] = await Promise.all([
+    prisma.evidenceExtractionJob.findFirst({
+      where: {
+        athlete: { athleteProfile: { teamId } },
+        status: { in: ["COMPLETED", "FAILED"] },
+        completedAt: { gte: lookbackCutoff },
+      },
+      orderBy: [{ completedAt: "desc" }, { updatedAt: "desc" }],
+      select: {
+        status: true,
+        failureCode: true,
+      },
+    }),
+    prisma.evidenceExtractionJob.count({
+      where: {
+        status: "FAILED",
+        failureCode: { in: serviceFailureCodes },
+        entry: {
+          weekStartAt: { gte: weekStartAt, lt: weekEndAt },
+          reviewedAt: null,
+          reviewedById: null,
+          creditPolicyVersion: { gte: 2 },
+          validationStatus: { in: MUTABLE_AUTOMATIC_STATUSES },
+          athlete: { athleteProfile: { teamId } },
+          proofImages: { some: { uploadedAt: { not: null }, deletedAt: null } },
+        },
+      },
+    }),
+  ]);
+
+  const latestServiceFailure =
+    latestFinishedJob?.status === "FAILED" &&
+    isServiceExtractionFailureCode(latestFinishedJob.failureCode)
+      ? latestFinishedJob.failureCode
+      : null;
+
+  return {
+    degraded: latestServiceFailure !== null,
+    latestFailureCode: latestServiceFailure,
+    retryableFailedCount,
+  };
+};
+
+export const requeueFailedEvidenceExtractionJobs = async (
+  teamId: string,
+  weekStartAt: Date,
+  weekEndAt: Date,
+  now = new Date(),
+) => {
+  const serviceFailureCodes = [...SERVICE_EXTRACTION_FAILURE_CODES];
+
+  return prisma.$transaction(async (tx) => {
+    const candidates = await tx.evidenceExtractionJob.findMany({
+      where: {
+        status: "FAILED",
+        failureCode: { in: serviceFailureCodes },
+        entry: {
+          weekStartAt: { gte: weekStartAt, lt: weekEndAt },
+          reviewedAt: null,
+          reviewedById: null,
+          creditPolicyVersion: { gte: 2 },
+          validationStatus: { in: MUTABLE_AUTOMATIC_STATUSES },
+          athlete: { athleteProfile: { teamId } },
+          proofImages: { some: { uploadedAt: { not: null }, deletedAt: null } },
+        },
+      },
+      select: {
+        id: true,
+        entryId: true,
+        proofImageIds: true,
+      },
+      take: 100,
+    });
+
+    if (candidates.length === 0) {
+      return { requeuedCount: 0, jobIds: [] as string[] };
+    }
+
+    const jobIds = candidates.map((job) => job.id);
+    const entryIds = candidates.flatMap((job) => (job.entryId ? [job.entryId] : []));
+    const proofImageIds = candidates.flatMap((job) => job.proofImageIds);
+
+    await tx.evidenceExtractionJob.updateMany({
+      where: {
+        id: { in: jobIds },
+        status: "FAILED",
+      },
+      data: {
+        status: "PENDING",
+        attempts: 0,
+        nextAttemptAt: now,
+        leaseExpiresAt: null,
+        claimToken: null,
+        failureCode: null,
+        lastError: null,
+        completedAt: null,
+        updatedAt: now,
+      },
+    });
+
+    if (entryIds.length > 0) {
+      await tx.trainingEntry.updateMany({
+        where: {
+          id: { in: entryIds },
+          reviewedAt: null,
+          reviewedById: null,
+          validationStatus: { in: MUTABLE_AUTOMATIC_STATUSES },
+        },
+        data: {
+          validationStatus: "PENDING",
+          version: { increment: 1 },
+        },
+      });
+    }
+
+    if (proofImageIds.length > 0) {
+      await tx.proofImage.updateMany({
+        where: {
+          id: { in: proofImageIds },
+          reviewedById: null,
+          validationStatus: { in: MUTABLE_AUTOMATIC_STATUSES },
+        },
+        data: {
+          validationStatus: "PENDING",
+        },
+      });
+    }
+
+    return { requeuedCount: jobIds.length, jobIds };
   });
 };

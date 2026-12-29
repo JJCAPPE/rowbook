@@ -1,5 +1,21 @@
 import { z } from "zod";
 
+const trimEmptyToUndefined = (val: unknown) => {
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  return val;
+};
+
+const optionalNonEmptyString = z.preprocess(
+  trimEmptyToUndefined,
+  z.string().min(1).optional(),
+);
+
+const optionalStringWithDefault = (defaultValue: string) =>
+  z.preprocess(trimEmptyToUndefined, z.string().min(1).default(defaultValue));
+
 const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1),
   DIRECT_URL: z.string().min(1).optional(),
@@ -11,10 +27,10 @@ const EnvSchema = z.object({
   AUTH_SECRET: z.string().min(16),
   CRON_SECRET: z.string().min(1),
   PROOF_EXTRACTION_PROVIDER: z.enum(["openai", "gemini"]).default("openai"),
-  OPENAI_API_KEY: z.string().min(1).optional(),
-  OPENAI_MODEL: z.string().min(1).default("gpt-6-luna"),
-  GEMINI_API_KEY: z.string().min(1).optional(),
-  GEMINI_MODEL: z.string().min(1).default("gemini-3.8-flash"),
+  OPENAI_API_KEY: optionalNonEmptyString,
+  OPENAI_MODEL: optionalStringWithDefault("gpt-6-luna"),
+  GEMINI_API_KEY: optionalNonEmptyString,
+  GEMINI_MODEL: optionalStringWithDefault("gemini-3.8-flash"),
   EMAIL_FROM: z.string().email().optional(),
   SMTP_HOST: z.string().min(1).optional(),
   SMTP_PORT: z.coerce.number().int().positive().optional(),

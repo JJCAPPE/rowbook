@@ -177,6 +177,15 @@ const processEvidenceExtractionJob = async (
       } as const;
     }
 
+    console.warn("[proof-extraction] job failed", {
+      jobId: job.id,
+      attempts: job.attempts,
+      failureCode: failure.code,
+      retryable: failure.retryable,
+      willRetry: recorded.willRetry,
+      appliedToEntry: recorded.appliedToEntry,
+    });
+
     return {
       evidenceKey: job.evidenceKey,
       status: recorded.willRetry ? "RETRYING" : "FAILED",

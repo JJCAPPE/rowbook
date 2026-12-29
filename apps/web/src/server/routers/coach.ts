@@ -14,6 +14,7 @@ import {
   getWeeklySettings,
   listCoachTeamAthletes,
   listCoachTeams,
+  retryFailedProofChecks,
 } from "@/server/services/coach-service";
 import {
   removeAthleteWeeklyRequirementOverride,
@@ -234,5 +235,21 @@ export const coachRouter = router({
     .input(ReviewDecisionSchema)
     .mutation(({ ctx, input }) =>
       reviewValidationStatus(ctx.session.user.id, input),
+    ),
+  retryFailedChecks: coachProcedure
+    .input(
+      z
+        .object({
+          teamId: z.string().optional(),
+          weekStartAt: z.coerce.date().optional(),
+        })
+        .optional(),
+    )
+    .mutation(({ ctx, input }) =>
+      retryFailedProofChecks(
+        ctx.session.user.id,
+        input?.teamId,
+        input?.weekStartAt,
+      ),
     ),
 });
