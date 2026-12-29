@@ -16,7 +16,7 @@ BASE_URL = os.environ.get("E2E_BASE_URL", "http://localhost:3105")
 ARTIFACT_DIR = Path(
     os.environ.get(
         "SCREENSHOT_DIR",
-        "/Users/giacomo/.gemini/antigravity/brain/788c7808-05b9-4791-9a0c-22d0514e3f27",
+        "tmp/training-groups",
     )
 )
 
@@ -550,7 +550,7 @@ class TrainingGroupsE2ETests(unittest.TestCase):
         page, _ = self.open_page("/athlete/leaderboard", role="ATHLETE", width=1440, height=900)
         expect(page.get_by_role("tab", name="Training groups")).to_have_attribute("aria-selected", "true")
         expect(page.get_by_role("heading", name="Winter Break Group Cup")).to_be_visible()
-        expect(page.get_by_role("heading", name="Holiday Regatta Race")).to_be_visible()
+        expect(page.get_by_role("region", name="Holiday regatta standings")).to_be_visible()
         expect(page.get_by_text("Alex & Phil").first).to_be_visible()
         expect(page.get_by_text("Giacomo Cappelletto").first).to_be_visible()
 
@@ -584,6 +584,12 @@ class TrainingGroupsE2ETests(unittest.TestCase):
         page.get_by_role("tab", name="Avg / rower").click()
         expect(page.get_by_role("tab", name="Avg / rower")).to_have_attribute("aria-selected", "true")
 
+        # Expand all and collapse all rosters
+        page.get_by_role("button", name="Expand all").click()
+        expect(page.get_by_role("list", name="Conor Kelly's Group roster")).to_be_visible()
+        page.get_by_role("button", name="Collapse all").click()
+        expect(page.get_by_role("list", name="Conor Kelly's Group roster")).to_have_count(0)
+
         # Switch to Individual rankings tab
         page.get_by_role("tab", name="Individual rankings").click()
         expect(page.get_by_role("list", name="Athlete rankings")).to_be_visible()
@@ -595,9 +601,18 @@ class TrainingGroupsE2ETests(unittest.TestCase):
         )
         self.assertEqual(reduced_anims, 0)
 
-        # Mobile 390px review screenshot + overflow check
+        # Tablet 768px intermediate breakpoint check
+        tablet_page, _ = self.open_page("/athlete/leaderboard", role="ATHLETE", width=768, height=1024)
+        self.assert_fits(tablet_page)
+
+        # Mobile iPhone 390px review screenshot + overflow check (including inner tablists)
         mobile_page, _ = self.open_page("/athlete/leaderboard", role="ATHLETE", width=390, height=844)
         self.assert_fits(mobile_page)
+        metric_tablist = mobile_page.get_by_role("tablist", name="Rank training groups by metric")
+        self.assertLessEqual(
+            metric_tablist.evaluate("el => el.scrollWidth"),
+            metric_tablist.evaluate("el => el.clientWidth + 1"),
+        )
         mobile_page.screenshot(path=str(ARTIFACT_DIR / "athlete-leaderboard-groups-mobile.png"), full_page=True)
 
     def test_outside_period_hides_group_leaderboard(self):
@@ -610,8 +625,12 @@ class TrainingGroupsE2ETests(unittest.TestCase):
         expect(page.get_by_role("region", name="Your winter training group")).to_be_visible()
         expect(page.get_by_text("45 min behind #1 Team Conor")).to_be_visible()
         page.screenshot(path=str(ARTIFACT_DIR / "athlete-dashboard-group-card.png"), full_page=True)
-        page.get_by_role("link", name="View group standings").click()
+        page.get_by_role("link", name="Group standings").click()
         expect(page).to_have_url(f"{BASE_URL}/athlete/leaderboard")
+
+        mobile_dash, _ = self.open_page("/athlete", role="ATHLETE", width=390, height=844)
+        self.assert_fits(mobile_dash)
+        mobile_dash.screenshot(path=str(ARTIFACT_DIR / "athlete-dashboard-group-card-mobile.png"), full_page=True)
 
     def test_coach_groups_view_filters_drilldown_and_screenshots(self):
         page, _ = self.open_page("/coach/groups?teamId=bumr-team", role="COACH", width=1440, height=900)
@@ -623,20 +642,24 @@ class TrainingGroupsE2ETests(unittest.TestCase):
         # Desktop screenshot of Coach Groups View
         page.screenshot(path=str(ARTIFACT_DIR / "coach-groups-view-desktop.png"), full_page=True)
 
-        # Filter by My group (Alex & Phil -> Giacomo's Group)
+        # Filter by My group (Alex & Phil -> Giacomo's Group) and verify true rank #2 is preserved
         rankings = page.get_by_role("list", name="Training group rankings")
         page.get_by_role("button", name="My group", exact=True).click()
         expect(rankings.locator("> li")).to_have_count(1)
         expect(rankings.get_by_role("heading", name="Giacomo Cappelletto's Group")).to_be_visible()
+        expect(rankings.get_by_text("#2", exact=True)).to_be_visible()
 
-        # Filter by Jimmy -> Ambrose Hennessy's Group
+        # Filter by Jimmy -> Ambrose Hennessy's Group (#5 preserved, not falsely renumbered to #1)
         page.get_by_role("button", name="Jimmy", exact=True).click()
         expect(rankings.locator("> li")).to_have_count(1)
         expect(rankings.get_by_role("heading", name="Ambrose Hennessy's Group")).to_be_visible()
+        expect(rankings.get_by_text("#5", exact=True)).to_be_visible()
 
-        # Reset to All groups and drill down into an athlete
+        # Reset to All groups, switch week inline via unified time scope tablist, and drill down into an athlete
         page.get_by_role("button", name="All groups (5)", exact=True).click()
         expect(rankings.locator("> li")).to_have_count(5)
+        page.get_by_role("tab", name="Wk 2 · Dec 28–Jan 3").click()
+        expect(page.get_by_role("tab", name="Wk 2 · Dec 28–Jan 3")).to_have_attribute("aria-selected", "true")
         rankings.get_by_role("link", name="Giacomo Cappelletto").first.click()
         expect(page).to_have_url(f"{BASE_URL}/coach/athlete/ath-giacomo?teamId=bumr-team")
 
